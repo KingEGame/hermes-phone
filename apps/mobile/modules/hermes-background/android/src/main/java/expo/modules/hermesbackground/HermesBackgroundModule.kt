@@ -94,8 +94,8 @@ class HermesBackgroundModule : Module() {
       sockets.remove(id)?.close(1000, "closed from app")
     }
 
-    Events("onSocketOpen")
-    Events("onSocketMessage")
-    Events("onSocketClose")
+    // Single Events(...) call: repeated calls overwrite eventsDefinition (last one wins),
+    // and sendEvent() rejects any name not in the final list ("Unsupported event").
+    Events("onSocketOpen", "onSocketMessage", "onSocketClose")
   }
 }

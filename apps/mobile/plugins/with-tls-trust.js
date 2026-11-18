@@ -20,17 +20,15 @@ const path = require('node:path');
 const { withAndroidManifest, withDangerousMod, AndroidConfig } = require('expo/config-plugins');
 
 const NSC_XML = `<?xml version="1.0" encoding="utf-8"?>
-<!-- tools:ignore: AGP 9 lint false-positives the valid \`source="system"\` attribute
-     (AOSP NSC syntax) as a misspelling of \`src\`; the check is scoped off for this
-     small curated file so system trust anchors + the bridge root stay the policy. -->
-<network-security-config xmlns:tools="http://schemas.android.com/tools"
-  tools:ignore="NetworkSecurityConfig">
+<network-security-config>
   <!-- T16+: the phone bridge (https://<pc-address>:8097) uses a per-machine root CA.
        Keep the system trust anchors and add the bundled bridge root so platform
-       fetch/XHR can verify the PC's chain on both Wi-Fi and Tailscale. -->
+       fetch/XHR can verify the PC's chain on both Wi-Fi and Tailscale.
+       Note: the NSC attribute is \`src\` (values "system"/"user"/"@raw/...");
+       \`source\` is rejected by the runtime parser at app startup. -->
   <base-config>
     <trust-anchors>
-      <certificates source="system" />
+      <certificates src="system" />
       <certificates src="@raw/bridge_root_ca" />
     </trust-anchors>
   </base-config>
