@@ -18,6 +18,8 @@ STEPS=(
   # Mobile: tsc --noEmit + node:test suites (bridge client, mirror, format, markdown, lock policy).
   "test:mobile|npm test"
   "test:release-scripts|node --test scripts/release-scripts.test.mjs"
+  # T16+: a release must embed the PC's real bridge root CA, never the placeholder.
+  "tls:root-ca|! openssl x509 -in apps/mobile/bridge_root_ca.pem -noout -subject | grep -q PLACEHOLDER"
 )
 # Live client ↔ bridge E2E needs the Hermes checkout + its venv on this PC — never in CI.
 if [ "${GATE_CI:-0}" != "1" ] && [ -d "$HOME/.hermes/hermes-agent" ]; then

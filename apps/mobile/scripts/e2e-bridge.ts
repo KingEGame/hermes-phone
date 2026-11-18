@@ -37,7 +37,7 @@ async function main() {
 
   check('health lists phone addresses', Array.isArray(h.hub.addresses) && h.pairing.oneTap === true, (h.hub.addresses ?? []).join(' '));
 
-  // One-tap pairing: phone asks, the PC owner allows on http://127.0.0.1/pair (local POST here).
+  // One-tap pairing: phone asks, the PC owner allows on https://127.0.0.1:PORT/pair (local POST here).
   const ask = await anon.pairRequest({ deviceName: 'e2e-phone', platform: 'node', appVersion: 'e2e' });
   check('one-tap request gives a confirm code', /^\d{4}$/.test(ask.confirm), ask.confirm);
   const pend = await anon.pairRequestStatus(ask.requestId);

@@ -15,7 +15,7 @@ import {
   type MirrorState,
 } from './mirror';
 import { helloFrame } from './socket';
-import { addressKind, mergeAddresses, pickBest, pool, rankAddresses, subnetHosts } from './network';
+import { addressKind, mergeAddresses, pickBest, pool, prioritizeHosts, rankAddresses, subnetHosts } from './network';
 import { liveFor, stripCursor } from './mirror';
 import type { Message, Session } from './types';
 
@@ -136,8 +136,9 @@ describe('client', () => {
       return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
     };
 
-  it('normalizes addresses and builds the ws url', () => {
-    assert.equal(normalizeBaseUrl(' 100.1.2.3:8097/ '), 'http://100.1.2.3:8097');
+  it('normalizes addresses (HTTPS-only) and builds the ws url', () => {
+    assert.equal(normalizeBaseUrl(' 100.1.2.3:8097/ '), 'https://100.1.2.3:8097');
+    assert.equal(normalizeBaseUrl('http://pc:8097'), 'https://pc:8097', 'stale http:// entries are upgraded');
     assert.equal(wsUrl('https://pc.ts.net:8097', 'a b'), 'wss://pc.ts.net:8097/v1/ws?access_token=a%20b');
     assert.equal(wsUrl('https://pc.ts.net:8097'), 'wss://pc.ts.net:8097/v1/ws');
   });
@@ -150,7 +151,7 @@ describe('client', () => {
       fetchImpl: fakeFetch(202, { accepted: true, chatId: 'c1', messageId: 'x' }, seen) as typeof fetch,
     });
     await c.send('c1', 'hi', 'x');
-    assert.equal(seen.url, 'http://pc:8097/v1/chats/c1/messages');
+    assert.equal(seen.url, 'https://pc:8097/v1/chats/c1/messages');
     assert.equal((seen.init!.headers as Record<string, string>).Authorization, 'Bearer tok');
     assert.deepEqual(JSON.parse(String(seen.init!.body)), { text: 'hi', clientMessageId: 'x' });
   });
@@ -163,7 +164,7 @@ describe('client', () => {
       fetchImpl: fakeFetch(202, { accepted: true, sessionId: 'd 1', messageId: 'x' }, seen) as typeof fetch,
     });
     const r = await c.sendToSession('d 1', 'go on', 'x');
-    assert.equal(seen.url, 'http://pc:8097/v1/sessions/d%201/messages');
+    assert.equal(seen.url, 'https://pc:8097/v1/sessions/d%201/messages');
     assert.equal(r.sessionId, 'd 1');
   });
 
@@ -249,12 +250,12 @@ describe('network', () => {
   });
   it('ranks LAN → Tailscale IP → MagicDNS and dedupes', () => {
     assert.deepEqual(
-      rankAddresses(['http://pc.ts.net:8097', 'http://100.101.2.3:8097/', 'http://192.168.1.5:8097', 'http://100.101.2.3:8097']),
-      ['http://192.168.1.5:8097', 'http://100.101.2.3:8097', 'http://pc.ts.net:8097'],
+      rankAddresses(['https://pc.ts.net:8097', 'https://100.101.2.3:8097/', 'https://192.168.1.5:8097', 'http://100.101.2.3:8097']),
+      ['https://192.168.1.5:8097', 'https://100.101.2.3:8097', 'https://pc.ts.net:8097'],
     );
-    assert.deepEqual(mergeAddresses(['http://100.101.2.3:8097'], null, ['http://192.168.1.5:8097']), [
-      'http://192.168.1.5:8097',
-      'http://100.101.2.3:8097',
+    assert.deepEqual(mergeAddresses(['https://100.101.2.3:8097'], null, ['https://192.168.1.5:8097']), [
+      'https://192.168.1.5:8097',
+      'https://100.101.2.3:8097',
     ]);
   });
   it('picks the best REACHABLE address (home: Wi-Fi; away: Tailscale)', () => {
@@ -346,8 +347,8 @@ describe('one-tap pairing client', () => {
     assert.equal((await c.pairRequest({ deviceName: 'Pixel', platform: 'android', appVersion: '1' })).confirm, '1234');
     assert.equal((await c.pairRequestStatus('r')).status, 'pending');
     assert.deepEqual(urls, [
-      'POST http://192.168.1.5:8097/v1/pair/request -',
-      'GET http://192.168.1.5:8097/v1/pair/request/r -',
+      'POST https://192.168.1.5:8097/v1/pair/request -',
+      'GET https://192.168.1.5:8097/v1/pair/request/r -',
     ]);
   });
 });
@@ -384,10 +385,10 @@ describe('projects', () => {
     assert.equal((await c.newChat('hub-app')).project?.name, 'Hub APP');
     await c.newChat();
     assert.deepEqual(calls, [
-      'GET http://pc:8097/v1/projects ',
-      'GET http://pc:8097/v1/sessions?project=hub-app&limit=100 ',
-      'POST http://pc:8097/v1/chats {"project":"hub-app"}',
-      'POST http://pc:8097/v1/chats {}',
+      'GET https://pc:8097/v1/projects ',
+      'GET https://pc:8097/v1/sessions?project=hub-app&limit=100 ',
+      'POST https://pc:8097/v1/chats {"project":"hub-app"}',
+      'POST https://pc:8097/v1/chats {}',
     ]);
   });
 });
@@ -410,6 +411,29 @@ describe('attachments', () => {
     assert.equal(seen[1]!.ct, undefined, 'fetch sets the multipart boundary itself');
     assert.equal((seen[1]!.body as FormData).get('text'), 'look');
     assert.equal((seen[1]!.body as FormData).get('clientMessageId'), 'm2');
-    assert.equal(seen[1]!.url, 'http://pc:8097/v1/sessions/s1/messages');
+    assert.equal(seen[1]!.url, 'https://pc:8097/v1/sessions/s1/messages');
+  });
+});
+
+describe('slow-link economy', () => {
+  it('prioritizes likely hosts: gateway, DHCP pool, then low addresses', () => {
+    const base = '192.168.1';
+    const hosts = prioritizeHosts(subnetHosts('192.168.1.44'));
+    assert.equal(hosts[0], `${base}.1`);
+    // DHCP pool (likely this PC) next, in stable original order
+    assert.deepEqual(hosts.slice(1, 4), [`${base}.100`, `${base}.101`, `${base}.102`]);
+    // DHCP-pool hosts beat low addresses
+    assert.ok(hosts.indexOf(`${base}.150`) < hosts.indexOf(`${base}.2`));
+  });
+
+  it('pool stops early when shouldStop turns true (bounded scan)', async () => {
+    const seen: number[] = [];
+    // Concurrency 2: items 1 and 2 start; once both have answered, 3..5 are skipped.
+    const out = await pool([1, 2, 3, 4, 5], 2, async (n) => {
+      seen.push(n);
+      return n * 10;
+    }, () => seen.length >= 2);
+    assert.deepEqual(seen, [1, 2], 'items 3..5 skipped once the preferred host answered');
+    assert.deepEqual(out, [10, 20]);
   });
 });

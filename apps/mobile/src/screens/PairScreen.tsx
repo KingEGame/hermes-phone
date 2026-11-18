@@ -47,6 +47,8 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
     setFound([]);
     setError(null);
     const { phoneIp, found: all } = await scanLan({
+      // Already paired? Stop the scan the moment this PC answers — one wave, even on slow links.
+      preferHubId: bridge.pairing.hubId ?? undefined,
       onFound: (pc) => setFound((cur) => (cur.some((x) => x.hubId === pc.hubId) ? cur : [...cur, pc])),
     });
     setFound(all);
@@ -93,7 +95,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
   const submit = async (u = url, c = code, pid = pairId) => {
     const baseUrl = normalizeBaseUrl(u);
     const digits = c.replace(/\D/g, '');
-    if (!baseUrl) return setError(`Enter the PC address, e.g. http://100.x.y.z:${DEFAULT_BRIDGE_PORT}`);
+    if (!baseUrl) return setError(`Enter the PC address, e.g. https://100.x.y.z:${DEFAULT_BRIDGE_PORT}`);
     if (digits.length !== 8) return setError('The code has 8 digits — it is shown on the PC pair page.');
     setBusy(true);
     setError(null);
@@ -153,7 +155,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
             <View style={styles.askCard}>
               <Text style={styles.askTitle}>Allow this phone on {asking.pc.name}</Text>
               <Text style={styles.stepText}>
-                A request popped up on the PC (or open http://127.0.0.1:{DEFAULT_BRIDGE_PORT}/pair there). Check that it
+                A request popped up on the PC (or open https://127.0.0.1:{DEFAULT_BRIDGE_PORT}/pair there). Check that it
                 shows the same code and tap Allow:
               </Text>
               <Text style={styles.confirm} testID="pair-confirm">
@@ -203,7 +205,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
           <View style={styles.step}>
             <Text style={styles.stepNo}>1</Text>
             <Text style={styles.stepText}>
-              On the PC open <Text style={styles.mono}>http://127.0.0.1:{DEFAULT_BRIDGE_PORT}/pair</Text>
+              On the PC open <Text style={styles.mono}>https://127.0.0.1:{DEFAULT_BRIDGE_PORT}/pair</Text>
             </Text>
           </View>
           <View style={styles.step}>
@@ -216,7 +218,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
             style={styles.input}
             value={url}
             onChangeText={setUrl}
-            placeholder={`http://100.x.y.z:${DEFAULT_BRIDGE_PORT}`}
+            placeholder={`https://100.x.y.z:${DEFAULT_BRIDGE_PORT}`}
             placeholderTextColor={colors.muted}
             autoCapitalize="none"
             autoCorrect={false}

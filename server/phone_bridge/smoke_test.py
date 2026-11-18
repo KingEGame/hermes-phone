@@ -69,9 +69,18 @@ async def main() -> int:
     ad.handle_message = fake_handle
     check("connect()", await ad.connect())
     check("test server never pops desktop notifications", ad._notify is False)
-    base = f"http://127.0.0.1:{PORT}"
+
+    # Two-tier TLS: root CA + CA-signed leaf; trust must work by hostname check (SAN 127.0.0.1)
+    import ssl as _ssl
+    tls_dir = ad._tls_dir
+    check("root CA generated", (tls_dir / "root-ca.pem").exists())
+    check("leaf issued by root CA", (tls_dir / "leaf.pem").exists())
+    chain = (tls_dir / "cert.pem").read_text() if (tls_dir / "cert.pem").exists() else ""
+    check("cert.pem is a chain (leaf + root)", chain.count("BEGIN CERTIFICATE") >= 2)
+    vctx = _ssl.create_default_context(cafile=str(tls_dir / "root-ca.pem"))
+    base = f"https://127.0.0.1:{PORT}"
     try:
-        async with aiohttp.ClientSession() as http:
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=vctx)) as http:
             h = await (await http.get(f"{base}/v1/health")).json()
             check("health public", h["ok"] and h["pairing"]["required"])
 
@@ -152,8 +161,8 @@ async def main() -> int:
 
             # ---- websocket: live push + status + replay -------------------
             cursor0 = (await (await http.get(f"{base}/v1/health")).json())["cursor"]
-            ws = await http.ws_connect(f"{base}/v1/ws?access_token={tok}")
-            await ws.send_json({"type": "client.hello", "sessions": []})
+            ws = await http.ws_connect(f"{base}/v1/ws")  # T16: token in the hello frame, not the URL
+            await ws.send_json({"type": "client.hello", "sessions": [], "token": tok})
             hello = await ws.receive_json(timeout=5)
             check("ws server.hello", hello["type"] == "server.hello" and hello["cursor"] >= cursor0)
             snap = await ws.receive_json(timeout=5)
@@ -189,8 +198,8 @@ async def main() -> int:
             await ws.close()
 
             # replay: reconnect with an old cursor, must receive the 2 messages again
-            ws2 = await http.ws_connect(f"{base}/v1/ws?access_token={tok}")
-            await ws2.send_json({"type": "client.hello", "sessions": [sid], "since": cursor0})
+            ws2 = await http.ws_connect(f"{base}/v1/ws")
+            await ws2.send_json({"type": "client.hello", "sessions": [sid], "since": cursor0, "token": tok})
             replayed = []
             for _ in range(6):
                 try:
@@ -246,8 +255,8 @@ async def main() -> int:
                   captured[-1].message_type.value)
 
             # ---- live channel: streaming previews / command replies (not persisted) ----
-            ws3 = await http.ws_connect(f"{base}/v1/ws?access_token={tok}")
-            await ws3.send_json({"type": "client.hello", "sessions": []})
+            ws3 = await http.ws_connect(f"{base}/v1/ws")
+            await ws3.send_json({"type": "client.hello", "sessions": [], "token": tok})
             await ws3.receive_json(timeout=5); await ws3.receive_json(timeout=5)
             sr = await ad.send("p_smoke", "Думаю ▉")
             ev, _ = await wait_event(ws3, lambda e: e["type"] == "live.update")
@@ -264,7 +273,7 @@ async def main() -> int:
 
             h2 = await (await http.get(f"{base}/v1/health")).json()
             check("health lists phone-reachable addresses", isinstance(h2["hub"].get("addresses"), list)
-                  and all(a.startswith("http://") for a in h2["hub"]["addresses"]) and h2["pairing"]["oneTap"],
+                  and all(a.startswith("https://") for a in h2["hub"]["addresses"]) and h2["pairing"]["oneTap"],
                   ",".join(h2["hub"].get("addresses", [])))
 
             # ---- one-tap pairing: phone asks, PC owner allows ----
@@ -280,7 +289,7 @@ async def main() -> int:
                                    headers={"Origin": "http://evil.example"})
             check("cross-site approve refused (CSRF)", evil.status == 403, str(evil.status))
             ok = await http.post(f"{base}/pair/requests/{req['requestId']}/approve",
-                                 headers={"Origin": f"http://127.0.0.1:{PORT}"})
+                                 headers={"Origin": f"https://127.0.0.1:{PORT}"})
             check("PC approve accepted", ok.status == 200, str(ok.status))
             st1 = await (await http.get(f"{base}/v1/pair/request/{req['requestId']}")).json()
             tok2 = st1.get("deviceToken")

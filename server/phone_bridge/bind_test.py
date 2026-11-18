@@ -85,10 +85,12 @@ async def main():
         ev.routed_session = entry.session_id
     ad.handle_message = fake_handle
     assert await ad.connect()
-    base = f"http://127.0.0.1:{port}"
+    import ssl as _ssl
+    vctx = _ssl.create_default_context(cafile=str(ad._tls_dir / "root-ca.pem"))
+    base = f"https://127.0.0.1:{port}"
     p = ad._devices.start_pair()
     try:
-        async with aiohttp.ClientSession() as http:
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=vctx)) as http:
             tok = (await (await http.post(f"{base}/v1/pair/complete", json={
                 "code": p["code"], "pairId": p["pairId"], "deviceName": "t", "platform": "t", "appVersion": "t"})).json())["deviceToken"]
             H = {"Authorization": f"Bearer {tok}"}

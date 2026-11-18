@@ -19,7 +19,6 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import okhttp3.CertificatePinner
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -27,7 +26,6 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.net.URLEncoder
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -107,41 +105,17 @@ class HermesBridgeService : Service() {
   }
 
   // connection -------------------------------------------------------------------------------------
-  private fun clientFor(cfg: BridgePrefs.Config): OkHttpClient {
-    val cb = OkHttpClient.Builder()
-      .connectTimeout(5, TimeUnit.SECONDS)
-      .readTimeout(0, TimeUnit.MILLISECONDS)   // long-lived socket; liveness via pings
-      .pingInterval(45, TimeUnit.SECONDS)
-    // T16: TLS certificate pinning
-    val fp = cfg.certFingerprint.trim()
-    if (fp.isNotEmpty() && fp.length >= 44) {  // SHA-256 base64 is 44 chars
-      try {
-        val host = hostOf(cfg.urls.firstOrNull() ?: "")
-        if (host.isNotEmpty()) {
-          cb.certificatePinner(CertificatePinner.Builder()
-            .add(host, "sha256/$fp")
-            .build())
-        }
-      } catch (_: Exception) {}
-    }
-    return cb.build()
-  }
-
-  private fun hostOf(url: String): String {
-    // http://100.1.2.3:8097 -> 100.1.2.3
-    val cleaned = url.trimStart()
-    var start = cleaned.indexOf("://")
-    if (start < 0) start = 0 else start += 3
-    val end = cleaned.indexOf(':', start)
-    return if (end < 0) "" else cleaned.substring(start, end)
-  }
+  // T16+: trust is anchored on the bridge's root CA (res/raw/bridge_root_ca.pem), shared with the
+  // foreground socket via TrustedTls. The PC re-issues the leaf when its addresses change, so a
+  // pinned leaf fingerprint would break every time the PC roams to a new Wi-Fi/Tailscale IP.
+  private fun clientFor(): OkHttpClient = TrustedTls.client(this)
 
   private fun connect() {
     val cfg = config ?: return
     if (stopped) return
     ws?.cancel()
     val gen = ++generation
-    val http = httpClient ?: clientFor(cfg).also { httpClient = it }
+    val http = httpClient ?: clientFor().also { httpClient = it }
     val base = cfg.urls[urlIndex % cfg.urls.size].trimEnd('/')
     // T16: token sent in client.hello frame, not in URL
     val wsUrl = base.replaceFirst("http://", "ws://").replaceFirst("https://", "wss://") + "/v1/ws"

@@ -57,6 +57,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       './plugins/with-release-signing',
       // The bridge speaks only TLS (T16); the manifest flag enforces it.
       './plugins/with-cleartext-hub',
+      // T16+: trust the PC's bridge root CA for platform fetch/XHR (NSC) and the module's OkHttp.
+      './plugins/with-tls-trust',
       // T16: no app data should be backed up to the cloud.
       './plugins/with-no-backup',
       // T11: audio recording

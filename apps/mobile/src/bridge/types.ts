@@ -121,7 +121,7 @@ export interface PairCompleteResponse {
   hub: HubInfo;
 }
 
-/** One-tap pairing: the phone asks, the PC owner taps Allow on http://127.0.0.1:8097/pair. */
+/** One-tap pairing: the phone asks, the PC owner taps Allow on https://127.0.0.1:8097/pair. */
 export interface PairRequestResponse {
   requestId: string;
   /** Shown on both screens so the owner approves the right phone. */

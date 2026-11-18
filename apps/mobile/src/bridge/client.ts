@@ -53,7 +53,8 @@ export interface BridgeClientOptions {
 export function normalizeBaseUrl(url: string): string {
   const t = url.trim().replace(/\/+$/, '');
   if (!t) return '';
-  return /^https?:\/\//i.test(t) ? t : `http://${t}`;
+  // T16+: the bridge is TLS-only — bare hosts and stale http:// entries default to https.
+  return /^https?:\/\//i.test(t) ? t.replace(/^http:\/\//i, 'https://') : `https://${t}`;
 }
 
 export class BridgeClient {

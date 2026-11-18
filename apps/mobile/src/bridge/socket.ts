@@ -118,8 +118,9 @@ export class BridgeSocket {
     if (this.stopped) return;
     const min = this.opts.backoffMinMs ?? 1_000;
     const max = this.opts.backoffMaxMs ?? 20_000;
-    const delay = Math.min(max, min * 2 ** this.attempt);
-    this.attempt += 1;
+    // Jitter: several phones (app + background service) share this PC; desync their retries.
+    const delay = Math.min(max, min * 2 ** this.attempt) * (0.75 + Math.random() * 0.5);
+    this.attempt++;
     this.retryTimer = setTimeout(() => this.open(), delay);
   }
 

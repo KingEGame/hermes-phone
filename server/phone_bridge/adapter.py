@@ -37,6 +37,7 @@ from typing import Any, Optional
 
 try:
     from aiohttp import WSMsgType, web
+    from aiohttp.web_runner import TCPSite  # noqa: E402
     AIOHTTP_AVAILABLE = True
 except ImportError:  # pragma: no cover
     AIOHTTP_AVAILABLE = False
@@ -577,6 +578,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         self._tls_dir = self._bridge_home / TLS_DIR
         self._tls_dir.mkdir(parents=True, exist_ok=True)
         self._ssl_ctx: Optional[ssl.SSLContext] = None
+        self._site: Optional[web.TCPSite] = None
+        self._reissuing = False
         # T15: presence mirror
         self._mate_data = mate_data
         self._presence: dict[str, Any] = {}
@@ -621,7 +624,9 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_get("/v1/devices", self._h_devices_list)
             self._runner = web.AppRunner(app)
             await self._runner.setup()
-            await web.TCPSite(self._runner, self._host, self._port, ssl_context=self._ssl_ctx).start()
+            site = TCPSite(self._runner, self._host, self._port, ssl_context=self._ssl_ctx)
+            self._site = site
+            await site.start()
             self._poll_task = asyncio.create_task(self._poll_loop(), name="phone-bridge-poll")
             self._mark_connected()
             self._wire_plugin_handlers(None)
@@ -839,6 +844,13 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         if time.time() - self._addresses_at > ADDRESS_CACHE_S or not self._addresses:
             self._addresses = await asyncio.to_thread(self._phone_urls)
             self._addresses_at = time.time()
+            # T16: addresses changed since the leaf was issued (PC roamed to a new
+            # Wi-Fi/Tailscale IP) -> re-issue the leaf in the background and re-cert
+            # the listener so https://<new-address> verifies for pinned-root phones.
+            if (self._ssl_ctx and not self._reissuing
+                    and await asyncio.to_thread(self._leaf_sans_changed, self._addresses)):
+                self._reissuing = True
+                asyncio.get_running_loop().create_task(self._reissue_leaf_task())
         return self._addresses
 
     async def _hub_info(self) -> dict[str, Any]:
@@ -855,7 +867,7 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             return False
         origin = request.headers.get("Origin")
         # A web page open in the PC browser must not approve phones behind the owner's back (CSRF).
-        return origin in (None, "null", f"http://127.0.0.1:{self._port}", f"http://localhost:{self._port}")
+        return origin in (None, "null", f"https://127.0.0.1:{self._port}", f"https://localhost:{self._port}")
 
     def _prune_requests(self) -> None:
         now = time.time()
@@ -873,7 +885,7 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             cmd += ["-r", self._notify_id]
         cmd += ["Hermes Phone: connection request",
                 f"{name}{f' ({ip})' if ip else ''} wants to connect — code {confirm}.\n"
-                f"Allow on http://127.0.0.1:{self._port}/pair (ignore it if this isn't your phone)."]
+                f"Allow on https://127.0.0.1:{self._port}/pair (ignore it if this isn't your phone)."]
         try:
             out = subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout.strip()
             self._notify_id = out if out.isdigit() else self._notify_id
@@ -1173,32 +1185,133 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         return list(dict.fromkeys(urls))
 
     # T16: TLS -----------------------------------------------------------------
-    def _ensure_tls(self) -> Optional[ssl.SSLContext]:
-        """Create or load a self-signed TLS certificate for the bridge.
-        Returns None if TLS setup fails (fallback to plain HTTP)."""
-        cert_path = self._tls_dir / "cert.pem"
-        key_path = self._tls_dir / "key.pem"
-        if not cert_path.exists() or not key_path.exists():
-            logger.info("[phone] generating self-signed TLS certificate in %s", self._tls_dir)
-            try:
+    # The bridge serves HTTPS with a two-tier chain:
+    #   root CA  (tls/root-ca.*)  — generated once per machine, stable for years;
+    #                               the app ships its public cert (res/raw/bridge_root_ca.pem)
+    #                               and verifies every handshake against it.
+    #   leaf     (tls/leaf.pem)   — issued by the root CA; SANs are derived from the addresses
+    #                               health() advertises, so the cert keeps matching when the PC
+    #                               roams to a new Wi-Fi IP or a new Tailscale IP.
+    # cert.pem is the full chain (leaf + root) so pinned-root clients can verify.
+
+    def _tls_sans(self) -> str:
+        """Desired leaf SubjectAlternativeNames: every advertised host plus loopback names."""
+        from urllib.parse import urlparse
+        entries = ["DNS:localhost", "IP:127.0.0.1", "DNS:hermes-phone-bridge.local"]
+        for url in self._phone_urls():
+            host = urlparse(url).hostname or ""
+            if not host:
+                continue
+            entries.append(f"IP:{host}" if host.replace(".", "").isdigit() else f"DNS:{host}")
+        return ",".join(dict.fromkeys(entries))
+
+    def _tls_reissue_leaf(self) -> Optional[ssl.SSLContext]:
+        """Generate the root CA (first run only) and (re)issue the leaf for the current
+        addresses; build an SSL context over the full chain. Runs in a worker thread."""
+        tls_dir = self._tls_dir
+        root_cert, root_key = tls_dir / "root-ca.pem", tls_dir / "root-ca.key"
+        leaf, key, csr, ext = (tls_dir / "leaf.pem", tls_dir / "key.pem",
+                               tls_dir / "leaf.csr", tls_dir / "leaf.ext")
+        cert, sans_file = tls_dir / "cert.pem", tls_dir / "leaf.sans"
+        try:
+            if not (root_cert.exists() and root_key.exists()):
+                logger.info("[phone] generating bridge root CA in %s", tls_dir)
                 subprocess.run([
                     "openssl", "req", "-x509", "-newkey", "rsa:4096", "-sha256", "-days", "3650", "-nodes",
-                    "-keyout", str(key_path), "-out", str(cert_path),
-                    "-subj", "/CN=hermes-phone-bridge.local",
-                    "-addext", "subjectAltName=DNS:hermes-phone-bridge.local,DNS:localhost,IP:127.0.0.1",
-                ], capture_output=True, text=True, timeout=10, check=True)
-                key_path.chmod(0o600)
-                cert_path.chmod(0o644)
-            except (subprocess.CalledProcessError, FileNotFoundError) as e:
-                logger.warning("[phone] cannot generate TLS cert (openssl not found?): %s", e)
-                return None
+                    "-keyout", str(root_key), "-out", str(root_cert),
+                    "-subj", "/CN=Hermes Phone Bridge Root CA",
+                    "-addext", "basicConstraints=critical,CA:TRUE",
+                    "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                ], capture_output=True, text=True, timeout=60, check=True)
+                root_key.chmod(0o600)
+                root_cert.chmod(0o644)
+            sans = self._tls_sans()
+            subprocess.run([
+                "openssl", "req", "-new", "-newkey", "rsa:2048", "-sha256", "-nodes",
+                "-keyout", str(key), "-out", str(csr), "-subj", "/CN=Hermes Phone Bridge",
+            ], capture_output=True, text=True, timeout=30, check=True)
+            ext.write_text(
+                f"subjectAltName={sans}\n"
+                "basicConstraints=critical,CA:FALSE\n"
+                "keyUsage=critical,digitalSignature\n"
+                "extendedKeyUsage=serverAuth\n", encoding="utf-8")
+            subprocess.run([
+                "openssl", "x509", "-req", "-in", str(csr),
+                "-CA", str(root_cert), "-CAkey", str(root_key), "-CAcreateserial",
+                "-days", "3650", "-sha256", "-extfile", str(ext), "-out", str(leaf),
+            ], capture_output=True, text=True, timeout=30, check=True)
+            with open(cert, "wb") as out:
+                out.write(leaf.read_bytes())
+                out.write(root_cert.read_bytes())
+            key.chmod(0o600)
+            cert.chmod(0o644)
+            sans_file.write_text(sans, encoding="utf-8")
+        except (subprocess.CalledProcessError, FileNotFoundError, OSError) as e:
+            logger.warning("[phone] cannot issue TLS leaf (openssl missing?): %s", e)
+            return None
         ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         try:
-            ctx.load_cert_chain(str(cert_path), str(key_path))
+            ctx.load_cert_chain(str(cert), str(key))
         except Exception as e:
-            logger.warning("[phone] cannot load TLS cert: %s", e)
+            logger.warning("[phone] cannot load TLS chain: %s", e)
             return None
         return ctx
+
+    def _ensure_tls(self) -> Optional[ssl.SSLContext]:
+        """Load the TLS chain for the bridge, issuing/re-issuing the leaf as needed.
+        Returns None if TLS setup fails (fallback to plain HTTP, pre-T16 behavior)."""
+        cert, key, sans_file = (self._tls_dir / "cert.pem", self._tls_dir / "key.pem",
+                                self._tls_dir / "leaf.sans")
+        if cert.exists() and key.exists() and sans_file.exists() and sans_file.read_text(encoding="utf-8") == self._tls_sans():
+            ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            try:
+                ctx.load_cert_chain(str(cert), str(key))
+                return ctx
+            except Exception as e:
+                logger.warning("[phone] cannot load TLS cert: %s", e)
+                return None
+        logger.info("[phone] (re)issuing bridge leaf certificate in %s", self._tls_dir)
+        return self._tls_reissue_leaf()
+
+    def _leaf_sans_changed(self, addresses: list[str]) -> bool:
+        """True when the recorded leaf SANs no longer cover the current addresses."""
+        from urllib.parse import urlparse
+        sans_file = self._tls_dir / "leaf.sans"
+        if not sans_file.exists():
+            return True
+        entries = ["DNS:localhost", "IP:127.0.0.1", "DNS:hermes-phone-bridge.local"]
+        for url in addresses:
+            host = urlparse(url).hostname or ""
+            if host:
+                entries.append(f"IP:{host}" if host.replace(".", "").isdigit() else f"DNS:{host}")
+        return sans_file.read_text(encoding="utf-8") != ",".join(dict.fromkeys(entries))
+
+    async def _reissue_leaf_task(self) -> None:
+        """Background re-issue of the leaf after the PC's addresses changed, then re-cert the
+        listener on the same host/port. Existing WS clients drop and reconnect (brief blip)."""
+        try:
+            ctx = await asyncio.to_thread(self._tls_reissue_leaf)
+            if ctx and self._runner:
+                await self._swap_site(ctx)
+                self._ssl_ctx = ctx
+                logger.info("[phone] listener re-certed; leaf now covers the advertised addresses")
+            elif not ctx:
+                logger.warning("[phone] leaf re-issue produced no context; will retry on next address check")
+        except Exception as e:
+            logger.warning("[phone] leaf re-issue failed: %s", e)
+        finally:
+            self._reissuing = False
+
+    async def _swap_site(self, ctx: ssl.SSLContext) -> None:
+        runner = self._runner
+        if runner is None:
+            return
+        old = self._site
+        if old:
+            await old.stop()
+        site = web.TCPSite(runner, self._host, self._port, ssl_context=ctx)
+        self._site = site
+        await site.start()
 
     @property
     def _tls_fingerprint(self) -> str:

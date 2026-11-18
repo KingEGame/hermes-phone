@@ -20,6 +20,7 @@ import {
 } from './mirror';
 import { clearPairingToken, loadPairing, savePairing, type Pairing } from './pairing';
 import { BridgeSocket, type SocketState } from './socket';
+import { pickBridgeWebSocket } from './nativeSocket';
 import type { Attachment, Health, PairCompleteResponse, Session } from './types';
 import { describeError } from './errors';
 import { addressKind, mergeAddresses, pickBest, type AddressKind } from './network';
@@ -136,18 +137,23 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       if (!p.token || !candidates.length) return null;
       const reachable = new Set<string>();
       const seen: string[][] = [];
-      await Promise.all(
-        candidates.map(async (u) => {
-          try {
-            const h = await new BridgeClient({ baseUrl: u, timeoutMs: PROBE_TIMEOUT_MS }).health();
-            if (p.hubId && h.hub.hubId !== p.hubId) return; // a different PC answered on that IP
-            reachable.add(u);
-            if (h.hub.addresses) seen.push(h.hub.addresses);
-          } catch {
-            /* unreachable from here */
-          }
-        }),
-      );
+      const probe = async (u: string): Promise<void> => {
+        try {
+          const h = await new BridgeClient({ baseUrl: u, timeoutMs: PROBE_TIMEOUT_MS }).health();
+          if (p.hubId && h.hub.hubId !== p.hubId) return; // a different PC answered on that IP
+          reachable.add(u);
+          if (h.hub.addresses) seen.push(h.hub.addresses);
+        } catch {
+          /* unreachable from here */
+        }
+      };
+      // Slow-link economy: probe the LAN candidates first — if the PC is on this Wi-Fi
+      // nothing else is probed (LAN needs no internet and is the fastest path). Only when
+      // the LAN round comes up empty do we probe the Tailscale addresses in parallel.
+      const lan = candidates.filter((u) => addressKind(u) === 'lan');
+      const offLan = candidates.filter((u) => addressKind(u) !== 'lan');
+      await Promise.all(lan.map(probe));
+      if (reachable.size === 0 && offLan.length) await Promise.all(offLan.map(probe));
       const best = pickBest(candidates, reachable);
       if (best) setActiveUrl((cur) => (cur === best ? cur : best));
       if (seen.length) void learnAddresses(seen.flat());
@@ -249,6 +255,8 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       getSince: () => mirrorRef.current.cursor,
       onEvent: (ev) => update((s) => applyEvent(s, ev)),
       onState: setSocketState,
+      // Android: route through the root-CA-verified OkHttp socket (platform WS ignores NSC).
+      WebSocketImpl: pickBridgeWebSocket() ?? undefined,
     });
     socketRef.current = sock;
     sock.start();
