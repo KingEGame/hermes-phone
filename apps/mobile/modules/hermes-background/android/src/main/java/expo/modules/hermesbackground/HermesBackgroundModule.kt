@@ -19,7 +19,10 @@ class HermesBackgroundModule : Module() {
    * (TrustedTls). JS keeps the socket id and receives frames as events.
    */
   private val sockets = ConcurrentHashMap<Int, WebSocket>()
-  private var nextSocketId = 1
+  private val nextSocketId = java.util.concurrent.atomic.AtomicInteger(1)
+
+  /** This runtime's `Module.sendEvent` takes a plain map, not the `Arguments` DSL. */
+  private fun emit(event: String, body: Map<String, Any?>) = sendEvent(event, body)
 
   @Volatile private var socketClient: OkHttpClient? = null
   private fun clientForSocket(): OkHttpClient =
@@ -50,37 +53,32 @@ class HermesBackgroundModule : Module() {
 
     Function("openSocket") { url: String ->
       val http = clientForSocket()
-      val id = synchronized(nextSocketId) { nextSocketId++ }
+      val id = nextSocketId.getAndIncrement()
       val ws = http.newWebSocket(Request.Builder().url(url).build(), object : okhttp3.WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
-          sendEvent("onSocketOpen", expo.modules.kotlin.arguments.Arguments {
-            Int("id", id)
-          })
+          emit("onSocketOpen", mapOf("id" to id))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-          sendEvent("onSocketMessage", expo.modules.kotlin.arguments.Arguments {
-            Int("id", id)
-            String("text", text)
-          })
+          emit("onSocketMessage", mapOf("id" to id, "text" to text))
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
           sockets.remove(id)
-          sendEvent("onSocketClose", expo.modules.kotlin.arguments.Arguments {
-            Int("id", id)
-            Int("code", code)
-            String("reason", reason)
-          })
+          emit("onSocketClose", mapOf<String, Any?>(
+            "id" to id,
+            "code" to code,
+            "reason" to reason,
+          ))
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
           sockets.remove(id)
-          sendEvent("onSocketClose", expo.modules.kotlin.arguments.Arguments {
-            Int("id", id)
-            Int("code", 1006)
-            String("reason", t.message ?: "socket failure")
-          })
+          emit("onSocketClose", mapOf<String, Any?>(
+            "id" to id,
+            "code" to 1006,
+            "reason" to (t.message ?: "socket failure"),
+          ))
         }
       })
       sockets[id] = ws
@@ -88,7 +86,7 @@ class HermesBackgroundModule : Module() {
     }
 
     Function("sendSocket") { id: Int, text: String ->
-      val ws = sockets[id] ?: throw Exceptions.NotFound("no bridge socket with id $id")
+      val ws = sockets[id] ?: throw Exceptions.IllegalArgument("no bridge socket with id $id")
       ws.send(text)
     }
 
