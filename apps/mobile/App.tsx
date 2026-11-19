@@ -13,6 +13,7 @@ import { PairScreen } from './src/screens/PairScreen';
 import { ProjectScreen } from './src/screens/ProjectScreen';
 import { ProjectsScreen } from './src/screens/ProjectsScreen';
 import { RecordConversationScreen } from './src/screens/RecordConversationScreen';
+import { SearchScreen } from './src/screens/SearchScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { colors } from './src/theme';
@@ -26,6 +27,7 @@ const linking: LinkingOptions<RootStackParamList> = {
     screens: {
       Pair: 'pair',
       Sessions: 'sessions',
+      Search: 'search',
       Projects: 'projects',
       Project: 'project/:slug',
       Chat: 'session/:sessionId',
@@ -69,6 +71,7 @@ function Root() {
         >
           <Stack.Screen name="Pair" component={PairScreen} options={{ headerShown: false }} />
           <Stack.Screen name="Sessions" component={SessionsScreen} options={{ title: 'Hermes' }} />
+          <Stack.Screen name="Search" component={SearchScreen} options={{ title: 'Search' }} />
           <Stack.Screen name="Projects" component={ProjectsScreen} options={{ title: 'Projects' }} />
           <Stack.Screen name="Project" component={ProjectScreen} options={{ title: 'Project' }} />
           <Stack.Screen name="Chat" component={ChatScreen} options={{ title: 'Chat' }} />

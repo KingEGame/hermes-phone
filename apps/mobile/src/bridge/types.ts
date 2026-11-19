@@ -186,6 +186,28 @@ export interface MessagesPage {
   cursor: number;
 }
 
+/**
+ * One message matched by `GET /v1/search`. `snippet` is the surrounding text with the query wrapped
+ * in `<mark>…</mark>` — render it through the search screen's span helper, never as HTML.
+ */
+export interface SearchHit {
+  sessionId: string;
+  /** state.db messages.id — unique per row, so two indexes matching one message yield one hit. */
+  messageId: number;
+  role: Role;
+  snippet: string;
+  title: string;
+  source: string;
+  createdAt: string | null;
+  project?: ProjectRef | null;
+}
+
+export interface SearchResponse {
+  items: SearchHit[];
+  /** The query the PC actually ran (trimmed, whitespace-collapsed, capped at 200 chars). */
+  q: string;
+}
+
 export interface PairCompleteRequest {
   code: string;
   pairId?: string;

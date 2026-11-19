@@ -9,6 +9,7 @@ import type {
   Project,
   ProjectRef,
   PairRequestResponse,
+  SearchResponse,
   PairRequestStatus,
   MessagesPage,
   PairCompleteRequest,
@@ -181,6 +182,23 @@ export class BridgeClient {
     if (q.after) qs.set('after', String(q.after));
     const s = qs.toString();
     return this.request('GET', `/v1/sessions/${encodeURIComponent(sessionId)}/messages${s ? `?${s}` : ''}`);
+  }
+
+  /**
+   * Search every session on the PC (`GET /v1/search`). The PC queries its word FTS index first and
+   * then trigram substrings, so stems in any script (Cyrillic included) match; each hit carries
+   * `<mark>`-wrapped context. Filters: one session, one project.
+   */
+  search(
+    q: string,
+    opts: { limit?: number; session?: string; project?: string } = {},
+  ): Promise<SearchResponse> {
+    const qs = new URLSearchParams();
+    qs.set('q', q);
+    if (opts.limit) qs.set('limit', String(opts.limit));
+    if (opts.session) qs.set('session', opts.session);
+    if (opts.project) qs.set('project', opts.project);
+    return this.request('GET', `/v1/search?${qs.toString()}`);
   }
 
   /** Disconnect this phone on the PC side too (token stops working). */

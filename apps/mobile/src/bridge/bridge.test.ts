@@ -172,6 +172,24 @@ describe('client', () => {
     assert.equal(r.sessionId, 'd 1');
   });
 
+  it('searches every session through /v1/search with the query in the URL', async () => {
+    const seen: { url?: string; init?: RequestInit } = {};
+    const c = new BridgeClient({
+      baseUrl: 'http://pc:8097',
+      token: 'tok',
+      fetchImpl: fakeFetch(200, { items: [], q: 'пере запустил' }, seen) as typeof fetch,
+    });
+    const r = await c.search(' пере  запустил ', { limit: 20, session: 's 1', project: 'hermes phone' });
+    assert.equal(r.q, 'пере запустил');
+    const url = new URL(seen.url!);
+    assert.equal(url.pathname, '/v1/search');
+    assert.equal(url.searchParams.get('q'), ' пере  запустил ');
+    assert.equal(url.searchParams.get('limit'), '20');
+    assert.equal(url.searchParams.get('session'), 's 1');
+    assert.equal(url.searchParams.get('project'), 'hermes phone');
+    assert.equal((seen.init!.headers as Record<string, string>).Authorization, 'Bearer tok');
+  });
+
   it('maps gateway errors to BridgeError', async () => {
     const c = new BridgeClient({
       baseUrl: 'http://pc:8097',
