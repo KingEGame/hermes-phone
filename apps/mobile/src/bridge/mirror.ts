@@ -12,6 +12,7 @@ import type {
   WsLiveUpdate,
   WsPresenceUpdated,
   WsServerEvent,
+  WsVoiceReply,
 } from './types';
 
 export type OutboxState = 'sending' | 'sent' | 'failed';
@@ -44,6 +45,22 @@ export interface LiveItem {
   duringTurn: boolean;
 }
 
+/**
+ * A spoken reply the PC synthesized for this chat. Not persisted anywhere (state.db holds the
+ * text), so it lives only as long as the app's mirror — the audio file itself is in the PC's cache.
+ */
+export interface VoiceReply {
+  liveId: string;
+  chatId: string;
+  sessionId: string | null;
+  /** Cache path on the PC; the screen turns it into an authenticated media URL. */
+  path: string;
+  name: string;
+  mime: string;
+  caption: string;
+  at: number;
+}
+
 export interface MirrorState {
   /** Newest first. */
   sessions: Session[];
@@ -54,6 +71,8 @@ export interface MirrorState {
   cursor: number;
   outbox: OutboxItem[];
   live: LiveItem[];
+  /** Voice notes the PC spoke in a chat (newest kept, bounded). */
+  voice: VoiceReply[];
   /** A message arrived for a session we do not list yet → caller should refetch the list. */
   needsSessionRefresh: boolean;
   /** Latest Mate presence state from the PC mirror (presence.json). */
@@ -69,6 +88,7 @@ export const emptyMirror: MirrorState = {
   cursor: 0,
   outbox: [],
   live: [],
+  voice: [],
   needsSessionRefresh: false,
   presence: null,
   approvals: [],
@@ -106,7 +126,11 @@ function applyLive(st: MirrorState, ev: WsLiveUpdate): MirrorState {
   return { ...st, live: [...st.live.filter((l) => l.liveId !== ev.liveId), item] };
 }
 
-function belongs(l: LiveItem, sessionId: string | null | undefined, chatId: string | null | undefined): boolean {
+function belongs(
+  l: { sessionId: string | null; chatId: string },
+  sessionId: string | null | undefined,
+  chatId: string | null | undefined,
+): boolean {
   return (sessionId != null && l.sessionId === sessionId) || (chatId != null && l.chatId === chatId);
 }
 
@@ -125,6 +149,24 @@ function consumeLive(st: MirrorState, m: Message): MirrorState {
 
 export function liveFor(st: MirrorState, chatId: string | null | undefined, sessionId: string | null | undefined): LiveItem[] {
   return st.live.filter((l) => belongs(l, sessionId, chatId)).sort((a, b) => a.at - b.at);
+}
+
+/** Keep the newest handful per chat: a spoken reply is a turn's companion, not an archive. */
+const MAX_VOICE_PER_CHAT = 20;
+
+function applyVoice(st: MirrorState, ev: WsVoiceReply): MirrorState {
+  const item: VoiceReply = {
+    liveId: ev.liveId, chatId: ev.chatId, sessionId: ev.sessionId, path: ev.path,
+    name: ev.name, mime: ev.mime, caption: ev.caption || '', at: Date.parse(ev.at) || Date.now(),
+  };
+  // A repeated frame for the same id replaces the old copy, never duplicates.
+  const others = st.voice.filter((v) => v.liveId !== ev.liveId);
+  const mine = [...others.filter((v) => v.chatId === ev.chatId), item].slice(-MAX_VOICE_PER_CHAT);
+  return { ...st, voice: [...others.filter((v) => v.chatId !== ev.chatId), ...mine] };
+}
+
+export function voiceFor(st: MirrorState, chatId: string | null | undefined, sessionId: string | null | undefined): VoiceReply[] {
+  return st.voice.filter((v) => belongs(v, sessionId, chatId)).sort((a, b) => a.at - b.at);
 }
 
 const MAX_MESSAGES_PER_SESSION = 1000;
@@ -275,6 +317,8 @@ export function applyEvent(st: MirrorState, ev: WsServerEvent): MirrorState {
       return applyLive(st, ev);
     case 'live.remove':
       return { ...st, live: st.live.filter((l) => l.liveId !== ev.liveId) };
+    case 'voice.reply':
+      return applyVoice(st, ev);
     case 'message.created': {
       const m = ev.message;
       if (m.id <= st.cursor && st.messages[m.sessionId]?.some((x) => x.id === m.id)) return st;

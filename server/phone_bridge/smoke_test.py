@@ -702,6 +702,24 @@ async def main() -> int:
             check("slash command passes through as COMMAND", captured[-1].message_type.value == "command",
                   captured[-1].message_type.value)
 
+            # ---- "answer with voice": the phone's switch rides each message ----
+            voiced = await http.post(f"{base}/v1/chats/{chat}/messages", headers=H,
+                                     json={"text": "скажи голосом", "voice": True})
+            check("a message with voice=on arms auto-TTS for that chat",
+                  voiced.status == 202 and ad._should_auto_tts_for_chat(chat) is True,
+                  f"{voiced.status}/{ad._should_auto_tts_for_chat(chat)}")
+            silent_flag = await http.post(f"{base}/v1/chats/{chat}/messages", headers=H,
+                                          json={"text": "без мнения"})
+            check("a message without the field leaves the chat's mode alone",
+                  silent_flag.status == 202 and ad._should_auto_tts_for_chat(chat) is True,
+                  f"{silent_flag.status}/{ad._should_auto_tts_for_chat(chat)}")
+            quiet = await http.post(f"{base}/v1/chats/{chat}/messages", headers=H,
+                                    json={"text": "и снова текстом", "voice": False})
+            check("voice=off wins over a PC-wide auto_tts default",
+                  quiet.status == 202 and ad._should_auto_tts_for_chat(chat) is False,
+                  f"{quiet.status}/{ad._should_auto_tts_for_chat(chat)}")
+
+
             # ---- live channel: streaming previews / command replies (not persisted) ----
             ws3 = await http.ws_connect(f"{base}/v1/ws")
             await ws3.send_json({"type": "client.hello", "sessions": [], "token": tok})
@@ -717,7 +735,63 @@ async def main() -> int:
             await ad.delete_message("p_smoke", sr.message_id)
             ev, _ = await wait_event(ws3, lambda e: e["type"] == "live.remove")
             check("delete_message() pushes live.remove", ev and ev["liveId"] == sr.message_id)
+
+            # ---- voice replies: TTS file -> cache copy -> voice.reply -> /v1/media ----
+            # The gateway unlinks its temp TTS file right after send_voice returns, so the bridge
+            # must hand the phone a copy it owns (under the tree /v1/media serves).
+            src_dir = Path(tempfile.mkdtemp(prefix="phone_voice_src_"))
+            src = src_dir / "tts_reply_smoke.mp3"
+            payload = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"smoke-tts-audio" * 40
+            src.write_bytes(payload)
+            voice_dir = Path(os.path.expanduser("~/.hermes/cache/voice"))
+            before = set(voice_dir.glob("*")) if voice_dir.exists() else set()
+            vr = await ad.send_voice("p_smoke", str(src))
+            ev, _ = await wait_event(ws3, lambda e: e["type"] == "voice.reply")
+            staged = Path(ev["path"]) if ev else None
+            check("send_voice pushes voice.reply with a cache path",
+                  vr.success is True and ev is not None and ev["chatId"] == "p_smoke"
+                  and ev["sessionId"] == sid and ev["mime"] == "audio/mpeg"
+                  and ev["name"] == src.name and staged is not None
+                  and str(staged).startswith(str(voice_dir) + os.sep), str(ev))
+            check("the staged copy is byte-identical to the TTS file",
+                  staged is not None and staged.exists() and staged.read_bytes() == payload)
+            check("the voice note is private (0600)",
+                  staged is not None and oct(staged.stat().st_mode & 0o777) == "0o600",
+                  oct(staged.stat().st_mode & 0o777) if staged else "")
+            src.unlink()
+            check("the copy outlives the gateway's temp file",
+                  staged is not None and staged.read_bytes() == payload)
+            media_res = await http.get(f"{base}/v1/media", headers=H, params={"path": str(staged)})
+            fetched = await media_res.read()
+            check("the phone can stream the voice note over /v1/media",
+                  media_res.status == 200 and fetched == payload, f"{media_res.status} {len(fetched)}b")
+            anon_media = await http.get(f"{base}/v1/media", params={"path": str(staged)})
+            check("the voice note needs the paired token", anon_media.status == 401, str(anon_media.status))
+
+            bogus = src_dir / "not-audio.exe"
+            bogus.write_bytes(b"MZ")
+            unfair = await ad.send_voice("p_smoke", str(bogus))
+            ev, _ = await wait_event(ws3, lambda e: e["type"] == "voice.reply", timeout=1.0)
+            check("a non-audio file never becomes a voice note (falls back instead)",
+                  ev is None and unfair is not None, str(getattr(unfair, "error", "")))
+            after = set(voice_dir.glob("*"))
+            check("a refused file leaves no copy behind", after == before | ({staged} if staged else set()),
+                  f"{len(before)} -> {len(after)}")
+            shutil.rmtree(src_dir, ignore_errors=True)
+            if staged is not None:
+                staged.unlink(missing_ok=True)
+
             await ws3.close()
+
+            # Nobody is listening: stage nothing at all (no orphan in the cache).
+            lonely = Path(tempfile.mkdtemp(prefix="phone_voice_solo_")) / "tts_reply_solo.mp3"
+            lonely.write_bytes(payload)
+            before = set(voice_dir.glob("*")) if voice_dir.exists() else set()
+            gone = await ad.send_voice("p_smoke", str(lonely))
+            after = set(voice_dir.glob("*")) if voice_dir.exists() else set()
+            check("send_voice with no phone connected reports failure and leaves no file",
+                  gone.success is False and after == before, f"{gone.success}/{len(after)}")
+            shutil.rmtree(lonely.parent, ignore_errors=True)
 
             h2 = await (await http.get(f"{base}/v1/health")).json()
             check("health lists phone-reachable addresses", isinstance(h2["hub"].get("addresses"), list)

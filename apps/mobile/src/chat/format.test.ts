@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { dayLabel, formatElapsed, formatMessageTime, lastToolStep, looksLikePath, sameDay, truncateMiddle } from './format';
+import { dayLabel, formatClock, formatElapsed, formatMessageTime, lastToolStep, looksLikePath, sameDay, truncateMiddle } from './format';
 
 const now = new Date('2026-10-17T12:00:00');
 
@@ -19,6 +19,14 @@ describe('time formatting', () => {
   it('detects same day', () => {
     assert.equal(sameDay('2026-10-17T01:00:00', '2026-10-17T23:00:00'), true);
     assert.equal(sameDay('2026-10-17T01:00:00', '2026-10-18T01:00:00'), false);
+  });
+  it('formats a voice note clock, blank when the duration is unknown', () => {
+    assert.equal(formatClock(0), '0:00');
+    assert.equal(formatClock(7.4), '0:07');
+    assert.equal(formatClock(61.6), '1:02');
+    assert.equal(formatClock(600), '10:00');
+    assert.equal(formatClock(NaN), '');
+    assert.equal(formatClock(null), '');
   });
   it('formats elapsed time', () => {
     assert.equal(formatElapsed(42_000), '42s');

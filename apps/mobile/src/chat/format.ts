@@ -39,6 +39,13 @@ function dayDiff(d: Date, now: Date): number {
   return Math.round((b - a) / (24 * 60 * MIN));
 }
 
+/** mm:ss for a voice player (unknown duration → empty string, not "NaN:NaN"). */
+export function formatClock(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '';
+  const total = Math.round(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
 /** "42s", "3m 05s", "1h 02m" */
 export function formatElapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));

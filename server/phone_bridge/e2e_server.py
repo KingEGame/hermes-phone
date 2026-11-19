@@ -113,6 +113,9 @@ class _Ctx:
 register(_Ctx())
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 18098
 DB = TMP / "state.db"
+# A stand-in for the gateway's text-to-speech output: send_voice must copy it into the served cache.
+_TTS_BYTES = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"e2e-tts-audio" * 32
+TTS_SRC = TMP / "tts_reply_e2e.mp3"
 
 
 class Runner:
@@ -166,6 +169,14 @@ async def main() -> None:
         c.execute("DELETE FROM session_turn_leases WHERE conversation_id=?", (sid,))
         c.commit(); c.close()
         await ad.edit_message(chat, mid, final_text, finalize=True)
+        # "Answer with voice" (the app's Settings switch rides each message): the gateway would run
+        # its own TTS here and hand the file to send_voice, which deletes it right after. Same here.
+        if ad._should_auto_tts_for_chat(chat):
+            TTS_SRC.write_bytes(_TTS_BYTES)
+            try:
+                await ad.send_voice(chat, str(TTS_SRC))
+            finally:
+                TTS_SRC.unlink(missing_ok=True)
 
     ad.handle_message = fake_agent
     assert await ad.connect(), "adapter failed to start"

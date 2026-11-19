@@ -156,6 +156,41 @@ async function main() {
   );
   sock.stop();
 
+  // Voice replies: the app's "answer with voice" switch rides the message (voice:true), the PC
+  // speaks, and the mirror hands the screen a cache path it can stream with its own token.
+  sock.start();
+  await until(() => sock.getState() === 'open');
+  const vtext = `voice please ${Date.now()}`;
+  await client.send(chatId, vtext, newClientMessageId(), [], true);
+  const spoke = await until(() => st.voice.some((v) => v.chatId === chatId), 9000);
+  const note = st.voice.find((v) => v.chatId === chatId);
+  check('voice:true makes the PC speak and voice.reply reaches the mirror', spoke && note?.mime === 'audio/mpeg', note?.path ?? 'none');
+  check(
+    'the spoken note points into the PC cache and names its file',
+    !!note && note.path.includes('/.hermes/cache/voice/') && note.name.startsWith('tts_reply_'),
+    note?.path ?? '',
+  );
+  if (note) {
+    const src = client.mediaSource(note.path);
+    const res = await fetch(src.uri, { headers: src.headers });
+    const bytes = await res.arrayBuffer();
+    check(
+      'the player URL streams the audio with the device token',
+      res.ok && (res.headers.get('content-type') ?? '').includes('audio/') && bytes.byteLength > 100,
+      `${res.status} ${bytes.byteLength}b ${res.headers.get('content-type')}`,
+    );
+  }
+  const notesAfterText = st.voice.filter((v) => v.chatId === chatId).length;
+  check('the spoken note survives its own text reply', notesAfterText === 1, `${notesAfterText} notes`);
+  await client.send(chatId, `quiet ${Date.now()}`, newClientMessageId(), [], false);
+  await sleep(3200);
+  check(
+    'a later turn without the switch speaks nothing new',
+    st.voice.filter((v) => v.chatId === chatId).length === notesAfterText,
+    `${st.voice.length} notes`,
+  );
+  sock.stop();
+
   // Continue a session that was started on the PC (desktop/cli/telegram…), not on the phone.
   if (foreign) {
     sock.start();

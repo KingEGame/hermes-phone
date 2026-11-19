@@ -23,6 +23,8 @@ import {
   ImageIcon,
   Mic,
   Paperclip,
+  Pause,
+  Play,
   RotateCw,
   Slash,
   Sparkles,
@@ -30,6 +32,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react-native';
+import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { humanSize, MAX_ATTACHMENT_BYTES, pickFiles, pickPhotos, takePhoto, totalBytes } from '../bridge/attachments';
 import { requestRecordingPermission } from '../audio/recording';
 import { HermesSpeech } from '../../modules/hermes-speech';
@@ -44,16 +47,19 @@ import { SlashPalette } from '../components/SlashPalette';
 import { useBridge } from '../bridge/BridgeProvider';
 import { fileName, toolPath } from '../bridge/artifacts';
 import { buildTranscript, resumeCommand, sessionTitle, sourceLabel, toolsLabel, type ChatItem } from '../bridge/format';
-import { approvalsFor, findSessionByChat, liveFor, outboxFor, type LiveItem, type OutboxItem } from '../bridge/mirror';
+import { approvalsFor, findSessionByChat, liveFor, outboxFor, voiceFor, type LiveItem, type OutboxItem, type VoiceReply } from '../bridge/mirror';
 import { SEND_MODES, showStop, toggleMode, wrapSend, type SendMode } from '../chat/actions';
 import type { ScreenProps } from '../navigation/types';
-import { formatMessageTime } from '../chat/format';
+import { formatClock, formatMessageTime } from '../chat/format';
 import { colors, radii, spacing, type, weight } from '../theme';
+
+type MediaSource = (path: string) => { uri: string; headers: Record<string, string> };
 
 type Row =
   | ChatItem
   | { kind: 'pending'; key: string; item: OutboxItem }
-  | { kind: 'live'; key: string; live: LiveItem };
+  | { kind: 'live'; key: string; live: LiveItem }
+  | { kind: 'voice'; key: string; voice: VoiceReply };
 
 export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   const bridge = useBridge();
@@ -102,6 +108,7 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   const messages = sessionId ? mirror.messages[sessionId] : undefined;
   const pending = outboxFor(mirror, chatId, sessionId);
   const live = liveFor(mirror, chatId, sessionId);
+  const voice = voiceFor(mirror, chatId, sessionId);
 
   // Restore / switch the stored draft when the chat (or its resolved session) changes.
   useEffect(() => {
@@ -282,8 +289,9 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
     const base: Row[] = buildTranscript(messages ?? []);
     for (const item of pending) base.push({ kind: 'pending', key: `p${item.clientMessageId}`, item });
     for (const l of live) if (l.text.trim()) base.push({ kind: 'live', key: `l${l.liveId}`, live: l });
+    for (const v of voice) base.push({ kind: 'voice', key: `v${v.liveId}`, voice: v });
     return base.reverse(); // inverted list: newest first
-  }, [messages, pending, live]);
+  }, [messages, pending, live, voice]);
 
   const approvals = approvalsFor(mirror, chatId, sessionId);
   const streaming = live.some((l) => l.duringTurn && !l.final && l.text.trim());
@@ -555,7 +563,7 @@ function RowView({
   row: Row;
   onRetry: (id: string) => Promise<void>;
   onDiscard: (id: string) => void;
-  mediaSource: (path: string) => { uri: string; headers: Record<string, string> };
+  mediaSource: MediaSource;
   onOpenArtifact: (path: string) => void;
 }) {
   if (row.kind === 'notice') {
@@ -581,6 +589,15 @@ function RowView({
       <View style={styles.assistant}>
         <Markdown source={l.text} />
         <Text style={styles.meta}>{l.final ? 'Saving…' : 'Typing…'}</Text>
+      </View>
+    );
+  }
+  if (row.kind === 'voice') {
+    const v = row.voice;
+    return (
+      <View style={styles.assistant}>
+        <VoicePlayer source={mediaSource(v.path)} label={v.name} />
+        {v.caption ? <Text style={styles.voiceCaption}>{v.caption}</Text> : null}
       </View>
     );
   }
@@ -640,7 +657,7 @@ function MediaStrip({
   mediaSource,
 }: {
   media: NonNullable<Message['media']>;
-  mediaSource: (path: string) => { uri: string; headers: Record<string, string> };
+  mediaSource: MediaSource;
 }) {
   const images = media.filter((m) => m.kind === 'image');
   const others = media.filter((m) => m.kind !== 'image');
@@ -653,12 +670,59 @@ function MediaStrip({
           ))}
         </ScrollView>
       ) : null}
-      {others.map((m) => (
-        <Text key={m.path} style={styles.attachLine}>
-          📎 {m.name}
-        </Text>
-      ))}
+      {others.map((m) =>
+        m.kind === 'audio' ? (
+          <VoicePlayer key={m.path} source={mediaSource(m.path)} label={m.name} />
+        ) : (
+          <Text key={m.path} style={styles.attachLine}>
+            📎 {m.name}
+          </Text>
+        ),
+      )}
     </View>
+  );
+}
+
+/**
+ * One playable voice note: ▶ / ⏸, a thin progress bar and mm:ss. `useAudioPlayer` is given the
+ * authenticated media source (token + the address in use), and the header travels with the request,
+ * so the PC's /v1/media answers like any other file fetch.
+ */
+function VoicePlayer({ source, label }: { source: { uri: string; headers: Record<string, string> }; label?: string }) {
+  const player = useAudioPlayer(source);
+  const status = useAudioPlayerStatus(player);
+  const duration = status.duration > 0 ? status.duration : 0;
+  const done = status.didJustFinish || (duration > 0 && status.currentTime >= duration - 0.05);
+  const progress = duration > 0 ? Math.min(1, status.currentTime / duration) : 0;
+
+  const toggle = () => {
+    if (status.playing) {
+      player.pause();
+      return;
+    }
+    // Played to the end once: start over instead of sitting on the tail.
+    if (done) player.seekTo(0);
+    player.play();
+  };
+
+  return (
+    <Pressable
+      onPress={toggle}
+      style={styles.voicePill}
+      accessibilityLabel={status.playing ? 'Pause voice reply' : 'Play voice reply'}
+      accessibilityHint={label}
+      testID="voice-play"
+    >
+      <View style={styles.voiceBtn}>
+        {status.playing ? <Pause size={13} color={colors.onDark} /> : <Play size={13} color={colors.onDark} />}
+      </View>
+      <View style={styles.voiceBar}>
+        <View style={[styles.voiceBarFill, { width: `${Math.round(progress * 100)}%` }]} />
+      </View>
+      <Text style={styles.voiceTime}>
+        {status.error ? 'ошибка' : (status.currentTime > 0 || status.playing ? formatClock(status.currentTime) : formatClock(duration)) || '—'}
+      </Text>
+    </Pressable>
   );
 }
 
@@ -896,6 +960,39 @@ const styles = StyleSheet.create({
   },
   thumb: { width: 32, height: 32, borderRadius: 6 },
   mediaImage: { width: 132, height: 132, borderRadius: radii.sm, backgroundColor: colors.surfaceMuted },
+  voicePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    alignSelf: 'flex-start',
+    minWidth: 168,
+    maxWidth: '100%',
+    backgroundColor: colors.surface,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingVertical: 5,
+    paddingHorizontal: 6,
+    marginTop: 2,
+  },
+  voiceBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voiceBar: {
+    flex: 1,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: colors.surfaceMuted,
+    overflow: 'hidden',
+  },
+  voiceBarFill: { height: 3, backgroundColor: colors.accent },
+  voiceTime: { fontSize: 11, color: colors.muted, fontVariant: ['tabular-nums'], minWidth: 30, textAlign: 'right' },
+  voiceCaption: { fontSize: type.meta, color: colors.muted, marginTop: 4 },
   attachName: { flex: 1, fontSize: type.meta, color: colors.text },
   attachMenu: {
     flexDirection: 'row',

@@ -20,7 +20,7 @@ import {
 } from './mirror';
 import { helloFrame } from './socket';
 import { addressKind, mergeAddresses, pickBest, pool, prioritizeHosts, rankAddresses, subnetHosts } from './network';
-import { liveFor, stripCursor } from './mirror';
+import { liveFor, stripCursor, voiceFor } from './mirror';
 import type { Message, Session } from './types';
 
 const msg = (id: number, over: Partial<Message> = {}): Message => ({
@@ -475,6 +475,76 @@ describe('live channel', () => {
   it('a new chat with no session yet still gets its preview by chatId', () => {
     const st = applyEvent(emptyMirror, live('N1', 'Hi ▉', { chatId: 'p_new', sessionId: null }));
     assert.equal(liveFor(st, 'p_new', null).length, 1);
+  });
+});
+
+describe('voice replies', () => {
+  const voice = (liveId: string, over: Record<string, unknown> = {}) => ({
+    type: 'voice.reply' as const,
+    chatId: 'c1',
+    sessionId: 's1',
+    liveId,
+    path: '/home/pc/.hermes/cache/voice/abc.mp3',
+    name: 'tts_reply_8f2a.mp3',
+    mime: 'audio/mpeg',
+    caption: '',
+    at: new Date().toISOString(),
+    ...over,
+  });
+
+  it('keeps the spoken note when the persisted text reply lands', () => {
+    let st = setSessions(emptyMirror, [sess('s1', { chatId: 'c1' })]);
+    st = setMessages(st, 's1', [msg(1, { role: 'user', content: 'hi' })], 'working');
+    st = applyEvent(st, voice('V1'));
+    st = applyEvent(st, { type: 'message.created', sessionId: 's1', message: msg(2, { content: 'Hello!' }) });
+    st = applyEvent(st, { type: 'session.updated', sessionId: 's1', status: 'idle', lastMessage: null, at: '' });
+    const got = voiceFor(st, 'c1', 's1');
+    assert.equal(got.length, 1, 'audio is not a text preview: the turn ending must not erase it');
+    assert.equal(got[0]!.path, '/home/pc/.hermes/cache/voice/abc.mp3');
+    assert.equal(got[0]!.mime, 'audio/mpeg');
+  });
+
+  it('a repeated frame replaces the old copy instead of duplicating it', () => {
+    let st = applyEvent(emptyMirror, voice('V1', { at: '2027-01-01T00:00:01Z' }));
+    st = applyEvent(st, voice('V1', { at: '2027-01-01T00:00:01Z', caption: 'spoken' }));
+    assert.equal(st.voice.length, 1);
+    assert.equal(voiceFor(st, 'c1', 's1')[0]!.caption, 'spoken');
+  });
+
+  it('belongs to one chat, newest last, and stays bounded', () => {
+    let st = emptyMirror;
+    for (let i = 0; i < 25; i++) {
+      st = applyEvent(st, voice(`V${i}`, { at: new Date(1_800_000_000_000 + i * 1000).toISOString() }));
+    }
+    st = applyEvent(st, voice('OTHER', { chatId: 'c2', sessionId: 's2' }));
+    const mine = voiceFor(st, 'c1', 's1');
+    assert.equal(mine.length, 20, 'only the newest notes per chat are kept');
+    assert.equal(mine[mine.length - 1]!.liveId, 'V24');
+    assert.equal(voiceFor(st, 'c2', 's2').length, 1, 'other chats keep their own notes');
+    assert.equal(voiceFor(st, null, 's2').length, 1, 'a session id alone finds them (foreign routes)');
+    assert.equal(voiceFor(st, 'c1', null).length, 20, 'a chat id alone finds them (new phone chat)');
+  });
+
+  it('sends the voice switch with the message, only when the client has an opinion', async () => {
+    const seen: Array<Record<string, unknown> | FormData> = [];
+    const c = new BridgeClient({
+      baseUrl: 'http://pc:8097',
+      token: 't',
+      fetchImpl: (async (_u: unknown, init?: RequestInit) => {
+        const body = init?.body;
+        seen.push(typeof body === 'string' ? (JSON.parse(body) as Record<string, unknown>) : (body as FormData));
+        return new Response(JSON.stringify({ accepted: true }), { status: 202 });
+      }) as typeof fetch,
+    });
+    await c.send('p_1', 'hi', 'm1', [], true);
+    await c.send('p_1', 'hi', 'm2', [], false);
+    await c.send('p_1', 'hi', 'm3');
+    await c.sendToSession('s1', 'look', 'm4', [{ uri: 'file:///x.png', name: 'x.png', mime: 'image/png' }], true);
+    const [on, off, silent, form] = seen as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, FormData];
+    assert.equal(on.voice, true);
+    assert.equal(off.voice, false);
+    assert.equal('voice' in silent, false, 'no opinion must stay absent');
+    assert.equal(form.get('voice'), '1');
   });
 });
 

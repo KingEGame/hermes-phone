@@ -91,6 +91,23 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
         <Text style={styles.note}>Press and hold to record; file is uploaded to the PC when done.</Text>
       </View>
 
+      <Text style={styles.section}>Voice</Text>
+      <View style={styles.card}>
+        <View style={styles.row}>
+          <Text style={[styles.rowLabel, { flex: 1, color: colors.text }]}>Answer with a voice note</Text>
+          <Switch
+            value={bridge.voiceReplies}
+            onValueChange={(v) => void bridge.setVoiceReplies(v)}
+            testID="voice-replies"
+          />
+        </View>
+        <Text style={styles.note}>
+          {bridge.voiceReplies
+            ? 'The PC speaks each reply with its own text-to-speech; the chat shows a ▶ player next to the text. Off is the default — the switch rides every message you send.'
+            : 'Off. Turn it on and Hermes answers with the PC\'s own text-to-speech: a ▶ player appears in the chat next to the written reply.'}
+        </Text>
+      </View>
+
       <Text style={styles.section}>Notifications</Text>
       <View style={styles.card}>
         <View style={styles.row}>

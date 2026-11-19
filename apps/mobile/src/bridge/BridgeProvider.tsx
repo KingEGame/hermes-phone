@@ -67,6 +67,9 @@ interface BridgeApi {
   backgroundNotify: boolean;
   backgroundAvailable: boolean;
   setBackgroundNotify: (on: boolean) => Promise<void>;
+  /** Ask the PC to speak its replies ("answer with voice"); off by default. */
+  voiceReplies: boolean;
+  setVoiceReplies: (on: boolean) => Promise<void>;
   /** Re-probe all known PC addresses and switch to the best reachable one. */
   reresolve: () => Promise<string | null>;
   /** Wait until a phone chat has become a Hermes session (first agent pickup). */
@@ -78,6 +81,7 @@ const PAGE = 50;
 const emptyPairing: Pairing = { baseUrl: '', addresses: [], token: null, deviceId: null, pcName: null, hubId: null };
 const PROBE_TIMEOUT_MS = 2500;
 const BG_KEY = 'bg_notify';
+const VOICE_KEY = 'voice_replies';
 
 async function ensureNotificationPermission(): Promise<boolean> {
   if (Platform.OS !== 'android' || (Platform.Version as number) < 33) return true;
@@ -98,6 +102,7 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   const [activeUrl, setActiveUrl] = useState('');
   const resolving = useRef<Promise<string | null> | null>(null);
   const [backgroundNotify, setBgNotify] = useState(true);
+  const [voiceReplies, setVoiceRepliesState] = useState(false);
   const mirrorRef = useRef<MirrorState>(emptyMirror);
   const openSessions = useRef(new Set<string>());
   const socketRef = useRef<BridgeSocket | null>(null);
@@ -327,7 +332,13 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   // Background notifications: preference + service lifecycle follow the pairing.
   useEffect(() => {
     void SecureStore.getItemAsync(BG_KEY).then((v) => setBgNotify(v !== '0'));
+    void SecureStore.getItemAsync(VOICE_KEY).then((v) => setVoiceRepliesState(v === '1'));
     HermesBackground.setForeground(AppState.currentState === 'active');
+  }, []);
+
+  const setVoiceReplies = useCallback(async (on: boolean) => {
+    await SecureStore.setItemAsync(VOICE_KEY, on ? '1' : '0');
+    setVoiceRepliesState(on);
   }, []);
 
   useEffect(() => {
@@ -394,10 +405,10 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   const newChat = useCallback(async (project?: string) => (await client.newChat(project)).chatId, [client]);
 
   const deliver = useCallback(
-    async (target: SendTarget, text: string, id: string, files: Attachment[] = []) => {
+    async (target: SendTarget, text: string, id: string, files: Attachment[] = [], voice?: boolean) => {
       try {
-        if (target.sessionId) await client.sendToSession(target.sessionId, text, id, files);
-        else if (target.chatId) await client.send(target.chatId, text, id, files);
+        if (target.sessionId) await client.sendToSession(target.sessionId, text, id, files, voice);
+        else if (target.chatId) await client.send(target.chatId, text, id, files, voice);
         else throw new Error('Nothing to send to');
         update((s) => markOutbox(s, id, 'sent'));
       } catch (err) {
@@ -421,9 +432,11 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       const sessionId = target.sessionId ?? null;
       const chatId = sessionId ? null : (target.chatId ?? null);
       update((s) => enqueue(s, { clientMessageId: id, chatId, sessionId, text: t, attachments }));
-      await deliver({ sessionId, chatId }, t, id, attachments);
+      // The switch rides every message: a chat the user turned voice on for speaks without the PC
+      // having to remember anything, and turning it off silences the next turn.
+      await deliver({ sessionId, chatId }, t, id, attachments, voiceReplies);
     },
-    [update, deliver],
+    [update, deliver, voiceReplies],
   );
 
   const retry = useCallback(
@@ -440,9 +453,9 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
         }),
       );
       // same id → Gateway drops it if the first try landed
-      await deliver({ sessionId: item.sessionId, chatId: item.chatId }, item.text, id, item.attachments ?? []);
+      await deliver({ sessionId: item.sessionId, chatId: item.chatId }, item.text, id, item.attachments ?? [], voiceReplies);
     },
-    [update, deliver],
+    [update, deliver, voiceReplies],
   );
 
   const discard = useCallback((id: string) => update((s) => dropOutbox(s, id)), [update]);
@@ -509,6 +522,8 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     backgroundNotify,
     backgroundAvailable: HermesBackground.available,
     setBackgroundNotify,
+    voiceReplies,
+    setVoiceReplies,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

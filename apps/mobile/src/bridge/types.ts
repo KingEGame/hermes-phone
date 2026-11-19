@@ -473,6 +473,23 @@ export interface WsLiveRemove {
   at: string;
 }
 
+/**
+ * One spoken reply the PC synthesized for this chat (auto-TTS or the `text_to_speech` tool).
+ * Ephemeral on purpose: state.db has no row for it, so it is not history — `path` points into the
+ * PC's Hermes cache and is fetched through `BridgeClient.mediaSource` (token + active address).
+ */
+export interface WsVoiceReply {
+  type: 'voice.reply';
+  chatId: string;
+  sessionId: string | null;
+  liveId: string;
+  path: string;
+  name: string;
+  mime: string;
+  caption: string;
+  at: string;
+}
+
 export interface WsApprovalRequest {
   type: 'approval.request';
   id: string;
@@ -499,6 +516,7 @@ export type WsServerEvent =
   | WsApprovalResolved
   | WsLiveUpdate
   | WsLiveRemove
+  | WsVoiceReply
   | WsServerHello
   | WsStatusSnapshot
   | WsMessageCreated

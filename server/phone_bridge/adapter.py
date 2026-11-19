@@ -83,6 +83,13 @@ PAIR_MAX_ATTEMPTS = 5          # per client IP per minute
 REPLAY_LIMIT = 2000
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024   # per request (photos, PDFs, logs from the phone)
 MAX_ATTACHMENTS = 10
+# Voice replies: the gateway's TTS file is deleted right after send_voice returns, so the bridge
+# keeps its own copy under the cache root that /v1/media already serves.
+VOICE_CACHE_DIR = "voice"             # relative to ~/.hermes/cache
+VOICE_EXTS = {".mp3", ".ogg", ".opus", ".wav", ".m4a", ".aac", ".flac"}
+VOICE_TTL_S = 24 * 3600               # a voice note is a reply, not an archive
+_AUDIO_MIME = {".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".opus": "audio/opus", ".wav": "audio/wav",
+               ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac"}
 # T16: token lifecycle
 TOKEN_TTL_DAYS = 90
 # T16: tus uploads
@@ -106,6 +113,24 @@ REASONING_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", 
 
 def _truthy(value: Any) -> bool:
     return str(value or "").strip().lower() in _TRUTHY
+
+
+def _voice_flag(value: Any) -> Optional[bool]:
+    """Tri-state read of the phone's "answer with voice" field: True/False, or None when absent.
+
+    Absent must stay distinguishable from False: a message from an older app says nothing about
+    voice, and the bridge must not silently switch a chat's `/voice` choice off.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in _TRUTHY:
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return None
 
 
 def session_reasoning(model_config: Any) -> Optional[str]:
@@ -808,6 +833,86 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
     async def delete_message(self, chat_id: str, message_id: str) -> bool:
         await self._live(chat_id, message_id, None)
         return True
+
+    # voice replies (auto-TTS / `text_to_speech`) --------------------------------
+    async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None,
+                         reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
+                         **kwargs: Any) -> SendResult:
+        """Deliver the gateway's TTS audio as a playable voice note on the phone.
+
+        The file leaves the gateway's temp dir the moment this returns (``_send_voice_reply``
+        unlinks it in a ``finally``), so a URL into that dir would be dead before the phone loads
+        it. Instead the bytes are copied under ``~/.hermes/cache/voice/`` — the one tree
+        ``/v1/media`` already serves with the device token — and the phone is told about it with a
+        ``voice.reply`` frame. ``live.update`` is the wrong channel: it is text-only and dropped as
+        soon as the persisted text reply lands, which is exactly when the player must still exist.
+        """
+        try:
+            staged = await asyncio.to_thread(self._stage_voice, audio_path)
+        except (OSError, ValueError) as e:
+            logger.warning("[phone] send_voice could not stage %s: %s", audio_path, e)
+            return await super().send_voice(chat_id, audio_path, caption=caption, reply_to=reply_to,
+                                            metadata=metadata, **kwargs)
+        if not self._clients:
+            # No screen to play it on: don't leave a file behind that nobody will ever fetch.
+            try:
+                os.unlink(staged[0])
+            except OSError:
+                pass
+            return SendResult(success=False, error="no phone connected")
+        path, name, mime = staged
+        live_id = uuid.uuid4().hex[:12]
+        sid = await asyncio.to_thread(self._state.find_phone_session, chat_id)
+        await self._broadcast({
+            "type": "voice.reply", "chatId": chat_id, "sessionId": sid, "liveId": live_id,
+            "path": str(path), "name": name, "mime": mime, "caption": caption or "",
+            "at": _iso(time.time()),
+        }, session_id=sid)
+        return SendResult(success=True, message_id=live_id)
+
+    @staticmethod
+    def _stage_voice(audio_path: str) -> tuple[Path, str, str]:
+        """Copy one TTS file into the served cache; (path, original name, mime). Blocking."""
+        src = Path(os.path.realpath(os.path.expanduser(str(audio_path))))
+        if not src.is_file():
+            raise OSError("no such audio file")
+        ext = src.suffix.lower()
+        if ext not in VOICE_EXTS:
+            raise ValueError(f"unsupported audio container {ext or '(none)'}")
+        if src.stat().st_size > MAX_UPLOAD_BYTES:
+            raise ValueError("audio file is too large to play")
+        root = Path(os.path.realpath(os.path.expanduser("~/.hermes/cache"))) / VOICE_CACHE_DIR
+        root.mkdir(parents=True, exist_ok=True)
+        # Prune yesterday's notes so the cache does not grow with every spoken reply.
+        cutoff = time.time() - VOICE_TTL_S
+        for old in root.glob("*"):
+            try:
+                if old.stat().st_mtime < cutoff:
+                    old.unlink()
+            except OSError:
+                continue
+        target = root / f"{uuid.uuid4().hex[:16]}{ext}"
+        shutil.copyfile(src, target)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+        return target, src.name, _AUDIO_MIME.get(ext, "audio/mpeg")
+
+    def _set_voice_replies(self, chat_id: str, on: bool) -> None:
+        """Remember that this phone chat wants spoken replies.
+
+        The base adapter already answers "should auto-TTS fire for this chat?" from its own two
+        sets, the same ones ``/voice on|tts|off`` writes, so the phone's switch rides there instead
+        of a parallel flag: an explicit ``/voice`` typed on the PC still wins (the runner checks its
+        own per-chat mode first), and the phone wins over the PC-wide ``voice.auto_tts`` default.
+        """
+        if on:
+            self._auto_tts_disabled_chats.discard(chat_id)
+            self._auto_tts_enabled_chats.add(chat_id)
+        else:
+            self._auto_tts_enabled_chats.discard(chat_id)
+            self._auto_tts_disabled_chats.add(chat_id)
 
     # interactive prompts: exec approval / slash confirm / clarify -----------------
     async def _push_approval(self, *, kind: str, chat_id: str, session_key: str, title: str,
@@ -1896,10 +2001,14 @@ load(); setInterval(load, 1500);
         except Exception as e:
             logger.debug("[phone] project cwd pin skipped: %s", e)
 
-    async def _read_message(self, request: "web.Request") -> tuple[str, str, list[Any]] | "web.Response":
-        """JSON ``{text, clientMessageId}`` or multipart (``text``, ``clientMessageId``, ``file`` parts).
-        Files are cached exactly like Telegram/Teams attachments (``cache_media_bytes``)."""
+    async def _read_message(self, request: "web.Request") -> tuple[str, str, list[Any], Optional[bool]] | "web.Response":
+        """JSON ``{text, clientMessageId, voice}`` or multipart (``text``, ``clientMessageId``,
+        ``voice``, ``file`` parts). Files are cached exactly like Telegram/Teams attachments
+        (``cache_media_bytes``). ``voice`` is the phone's "answer with voice" switch as it stood
+        when this message was written: True/False when stated, None when the client is silent.
+        """
         files: list[tuple[bytes, str, str]] = []
+        voice: Optional[bool] = None
         if request.content_type.startswith("multipart/"):
             fields: dict[str, str] = {}
             total = 0
@@ -1917,12 +2026,14 @@ load(); setInterval(load, 1500);
                 else:
                     fields[part.name or ""] = (await part.text())[:100_000]
             text, cmid = fields.get("text", "").strip(), fields.get("clientMessageId", "")
+            voice = _voice_flag(fields.get("voice"))
         else:
             try:
                 body = await request.json()
             except ValueError:
                 return self._err(400, "VALIDATION_ERROR", "invalid JSON")
             text, cmid = str(body.get("text", "")).strip(), str(body.get("clientMessageId") or "")
+            voice = _voice_flag(body.get("voice"))
         if not text and not files:
             return self._err(400, "VALIDATION_ERROR", "text or a file is required")
         media = []
@@ -1934,7 +2045,7 @@ load(); setInterval(load, 1500);
             if cached is None:
                 return self._err(400, "BAD_ATTACHMENT", f"{name} is not a valid image")
             media.append(cached)
-        return text, cmid or uuid.uuid4().hex, media
+        return text, cmid or uuid.uuid4().hex, media, voice
 
     @staticmethod
     def _event(source: Any, text: str, msg_id: str, media: list[Any], raw: dict[str, Any]) -> MessageEvent:
@@ -1954,9 +2065,11 @@ load(); setInterval(load, 1500);
         parsed = await self._read_message(request)
         if isinstance(parsed, web.Response):
             return parsed
-        text, msg_id, media = parsed
+        text, msg_id, media, voice = parsed
         if self._dedup.is_duplicate(msg_id):
             return web.json_response({"accepted": True, "duplicate": True, "chatId": chat_id, "messageId": msg_id})
+        if voice is not None:
+            self._set_voice_replies(chat_id, voice)
         device_id = request["device_id"]
         source = self.build_source(chat_id=chat_id, chat_name=f"phone:{chat_id[:8]}", chat_type="dm",
                                    user_id=device_id, user_name=self._devices.device_name(device_id),
@@ -2025,7 +2138,7 @@ load(); setInterval(load, 1500);
         parsed = await self._read_message(request)
         if isinstance(parsed, web.Response):
             return parsed
-        text, msg_id, media = parsed
+        text, msg_id, media, voice = parsed
         if self._dedup.is_duplicate(msg_id):
             return web.json_response({"accepted": True, "duplicate": True, "sessionId": sid, "messageId": msg_id})
         holder = await asyncio.to_thread(self._state.lease_holder, sid)
@@ -2034,6 +2147,8 @@ load(); setInterval(load, 1500);
             return self._err(409, "SESSION_BUSY", f"the agent is working in this session on {where}; try when it finishes")
         # Phone sessions keep their own chat; any other session gets a stable phone route of its own.
         chat_id = row["chat_id"] if row["source"] == "phone" and row["chat_id"] else f"r_{sid}"
+        if voice is not None:
+            self._set_voice_replies(chat_id, voice)
         device_id = request["device_id"]
         source = self.build_source(chat_id=chat_id, chat_name=f"phone:{chat_id[:10]}", chat_type="dm",
                                    user_id=device_id, user_name=self._devices.device_name(device_id),

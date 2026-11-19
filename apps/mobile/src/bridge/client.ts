@@ -216,25 +216,48 @@ export class BridgeClient {
     return this.request('POST', '/v1/chats', project ? { project } : {});
   }
 
-  /** `clientMessageId` makes retries idempotent (the Gateway drops duplicates for 10 min). */
-  send(chatId: string, text: string, clientMessageId: string, files: Attachment[] = []): Promise<SendResponse> {
-    return this.post(`/v1/chats/${encodeURIComponent(chatId)}/messages`, text, clientMessageId, files);
+  /** `clientMessageId` makes retries idempotent (the Gateway drops duplicates for 10 min).
+   *  `voice` carries the chat's "answer with voice" switch so the PC synthesizes TTS for this turn
+   *  (undefined = client has no opinion, older app). */
+  send(
+    chatId: string,
+    text: string,
+    clientMessageId: string,
+    files: Attachment[] = [],
+    voice?: boolean,
+  ): Promise<SendResponse> {
+    return this.post(`/v1/chats/${encodeURIComponent(chatId)}/messages`, text, clientMessageId, files, voice);
   }
 
   /**
    * Continue ANY session (PC terminal, desktop app, Telegram, …). The Gateway attaches a phone route
    * to it like `/resume` and runs the turn there; 409 SESSION_BUSY while another client is mid-turn.
    */
-  sendToSession(sessionId: string, text: string, clientMessageId: string, files: Attachment[] = []): Promise<SendResponse> {
-    return this.post(`/v1/sessions/${encodeURIComponent(sessionId)}/messages`, text, clientMessageId, files);
+  sendToSession(
+    sessionId: string,
+    text: string,
+    clientMessageId: string,
+    files: Attachment[] = [],
+    voice?: boolean,
+  ): Promise<SendResponse> {
+    return this.post(`/v1/sessions/${encodeURIComponent(sessionId)}/messages`, text, clientMessageId, files, voice);
   }
 
   /** JSON for text, multipart when files are attached (`{uri,name,type}` parts streamed from disk). */
-  private post(path: string, text: string, clientMessageId: string, files: Attachment[]): Promise<SendResponse> {
-    if (!files.length) return this.request('POST', path, { text, clientMessageId });
+  private post(
+    path: string,
+    text: string,
+    clientMessageId: string,
+    files: Attachment[],
+    voice?: boolean,
+  ): Promise<SendResponse> {
+    if (!files.length) {
+      return this.request('POST', path, voice === undefined ? { text, clientMessageId } : { text, clientMessageId, voice });
+    }
     const form = new FormData();
     form.append('text', text);
     form.append('clientMessageId', clientMessageId);
+    if (voice !== undefined) form.append('voice', voice ? '1' : '0');
     for (const f of files) form.append('file', { uri: f.uri, name: f.name, type: f.mime } as unknown as Blob);
     const timeout = Math.max(this.timeoutMs, 120_000);
     // Expo replaces global fetch with expo/fetch, which rejects `uri` FormData parts ("Unsupported
@@ -402,13 +425,15 @@ export class BridgeClient {
     return body;
   }
 
-  /** Image source for a transcript attachment: the bridge serves Hermes cache files, auth via header. */
-  mediaSource(path: string): { uri: string; headers: Record<string, string> } {
-    return {
-      uri: `${this.baseUrl}/v1/media?path=${encodeURIComponent(path)}`,
-      headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
-    };
-  }
+  /**
+   * Image/audio source for a transcript attachment or a voice reply: the bridge serves Hermes
+   * cache files, auth via header. An arrow property because screens pass it down as a plain
+   * callback (`mediaSource={client.mediaSource}`), where `this` would otherwise be gone.
+   */
+  readonly mediaSource = (path: string): { uri: string; headers: Record<string, string> } => ({
+    uri: `${this.baseUrl}/v1/media?path=${encodeURIComponent(path)}`,
+    headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+  });
 }
 
 export function wsUrl(baseUrl: string, token?: string): string {
