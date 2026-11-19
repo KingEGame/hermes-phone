@@ -51,46 +51,72 @@ export function sessionTitle(s: Pick<Session, 'title' | 'id' | 'preview'>): stri
 
 export type ChatItem =
   | { kind: 'message'; key: string; message: Message }
-  | { kind: 'tools'; key: string; names: string[]; count: number };
+  | { kind: 'notice'; key: string; text: string }
+  | {
+      kind: 'tools';
+      key: string;
+      names: string[];
+      count: number;
+      /** Each call with its JSON arguments, in the order the model issued them. */
+      calls: { name: string; args: string }[];
+      /** Tool results, aligned with `calls` where the PC stored them. */
+      results: string[];
+    };
 
 /**
  * Transcript for a phone screen: user/assistant text stays, tool plumbing collapses into one
  * compact row per run ("Used terminal, read_file ×3"), system prompts are hidden.
+ *
+ * Machine-authored user rows (model-switch markers) become `notice` items — the desktop app shows
+ * them as a system line, never as a bubble the user supposedly typed.
  */
 export function buildTranscript(messages: Message[]): ChatItem[] {
   const out: ChatItem[] = [];
-  let run: { names: string[]; count: number; firstId: number } | null = null;
+  let run: Extract<ChatItem, { kind: 'tools' }> | null = null;
   const flush = () => {
-    if (run && run.count) out.push({ kind: 'tools', key: `t${run.firstId}`, names: run.names, count: run.count });
+    if (run && (run.count || run.calls.length)) out.push(run);
     run = null;
   };
-  const addTools = (id: number, names: (string | null)[]) => {
-    if (!run) run = { names: [], count: 0, firstId: id };
-    for (const n of names) {
-      run.count += 1;
-      if (n && !run.names.includes(n)) run.names.push(n);
-    }
+  const startRun = (id: number) => {
+    if (!run) run = { kind: 'tools', key: `t${id}`, names: [], count: 0, calls: [], results: [] };
+    return run;
   };
   for (const m of messages) {
+    if (m.notice) {
+      flush();
+      out.push({ kind: 'notice', key: `n${m.id}`, text: m.content });
+      continue;
+    }
     // Only conversation roles render; `system`, `session_meta` and other bookkeeping rows stay hidden.
     if (m.role !== 'user' && m.role !== 'assistant' && m.role !== 'tool') continue;
-    if (m.role === 'user' && !m.content.trim()) continue;
-    if (m.role === 'tool') {
-      if (!run) addTools(m.id, []);
-      continue; // results are counted via the assistant's toolCalls
-    }
-    if (m.role === 'assistant' && !m.content.trim()) {
-      addTools(m.id, m.toolCalls ?? [m.toolName]);
-      continue;
-    }
-    if (m.role === 'assistant' && m.toolCalls?.length) {
+    if (m.role === 'user') {
+      if (!m.content.trim() && !(m.media?.length ?? 0)) continue;
       flush();
       out.push({ kind: 'message', key: `m${m.id}`, message: m });
-      addTools(m.id, m.toolCalls);
       continue;
     }
-    flush();
-    out.push({ kind: 'message', key: `m${m.id}`, message: m });
+    if (m.role === 'tool') {
+      const r = startRun(m.id);
+      if (m.content) r.results.push(m.content);
+      // Calls are counted from the assistant rows that issued them; a result with no recorded call
+      // (older rows, provider quirks) still means work happened.
+      if (!r.calls.length) r.count += 1;
+      continue;
+    }
+    // assistant
+    const details = m.toolDetails?.length ? m.toolDetails : (m.toolCalls ?? []).map((name) => ({ name, args: '' }));
+    if (m.content.trim()) {
+      flush();
+      out.push({ kind: 'message', key: `m${m.id}`, message: m });
+    }
+    if (details.length) {
+      const r = startRun(m.id);
+      for (const d of details) {
+        r.count += 1;
+        if (d.name && !r.names.includes(d.name)) r.names.push(d.name);
+        r.calls.push(d);
+      }
+    }
   }
   flush();
   return out;

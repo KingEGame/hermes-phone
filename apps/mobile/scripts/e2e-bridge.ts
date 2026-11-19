@@ -121,8 +121,8 @@ async function main() {
   const tr = buildTranscript(st.messages[sid!] ?? []);
   check(
     'transcript = user, tools row, reply',
-    tr.map((t) => (t.kind === 'tools' ? 'tools' : t.message.role)).join(',') === 'user,tools,assistant',
-    tr.map((t) => t.kind === 'tools' ? `tools(${t.names})` : t.message.role).join(','),
+    tr.map((t) => (t.kind === 'tools' ? 'tools' : t.kind === 'notice' ? 'notice' : t.message.role)).join(',') === 'user,tools,assistant',
+    tr.map((t) => (t.kind === 'tools' ? `tools(${t.names})` : t.kind === 'notice' ? 'notice' : t.message.role)).join(','),
   );
 
   // Reconnect replay: drop the socket, agent replies while we're away, reconnect with `since`.

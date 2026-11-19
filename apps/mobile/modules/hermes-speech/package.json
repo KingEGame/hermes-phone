@@ -1,0 +1,8 @@
+{
+  "name": "hermes-speech",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Android on-device speech-to-text for the composer (system SpeechRecognizer, no cloud round-trip).",
+  "main": "index.ts",
+  "types": "index.ts"
+}

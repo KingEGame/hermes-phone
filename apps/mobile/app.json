@@ -2,7 +2,7 @@
   "expo": {
     "name": "Hermes Phone",
     "slug": "hermes-phone",
-    "version": "0.5.0",
+    "version": "0.6.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",

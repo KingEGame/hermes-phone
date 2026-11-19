@@ -3,6 +3,7 @@
  * Every mutation goes through these functions; React only holds the resulting object.
  */
 import type {
+  ApprovalRequest,
   Attachment,
   Message,
   PresenceData,
@@ -57,6 +58,8 @@ export interface MirrorState {
   needsSessionRefresh: boolean;
   /** Latest Mate presence state from the PC mirror (presence.json). */
   presence: PresenceData | null;
+  /** Cards the PC is waiting on (exec approval / slash confirm / clarify), oldest first. */
+  approvals: ApprovalRequest[];
 }
 
 export const emptyMirror: MirrorState = {
@@ -68,6 +71,7 @@ export const emptyMirror: MirrorState = {
   live: [],
   needsSessionRefresh: false,
   presence: null,
+  approvals: [],
 };
 
 /** The stream consumer appends a typing cursor (" ▉") to previews. */
@@ -223,6 +227,33 @@ function touchSession(st: MirrorState, m: Message): MirrorState {
   return { ...st, sessions: sortSessions([updated, ...rest]) };
 }
 
+/** Replace the whole pending list (REST `/v1/pending` after a reconnect). */
+export function setApprovals(st: MirrorState, items: ApprovalRequest[]): MirrorState {
+  const seen = new Set<string>();
+  const approvals = items
+    .filter((a) => (seen.has(a.id) ? false : (seen.add(a.id), true)))
+    .sort((a, b) => a.createdAt - b.createdAt);
+  return { ...st, approvals };
+}
+
+/** Upsert one card; a repeated event for the same id replaces the old copy, never duplicates. */
+export function applyApprovalRequest(st: MirrorState, req: ApprovalRequest): MirrorState {
+  const rest = st.approvals.filter((a) => a.id !== req.id);
+  return { ...st, approvals: [...rest, req].sort((a, b) => a.createdAt - b.createdAt) };
+}
+
+export function dropApproval(st: MirrorState, id: string): MirrorState {
+  return st.approvals.some((a) => a.id === id) ? { ...st, approvals: st.approvals.filter((a) => a.id !== id) } : st;
+}
+
+/** Cards that belong to a chat: phone chats by id, foreign sessions via their `r_<sid>` route. */
+export function approvalsFor(st: MirrorState, chatId: string | null, sessionId?: string): ApprovalRequest[] {
+  const keys = new Set<string>();
+  if (chatId) keys.add(chatId);
+  if (sessionId) keys.add(`r_${sessionId}`);
+  return st.approvals.filter((a) => keys.has(a.chatId));
+}
+
 export function applyEvent(st: MirrorState, ev: WsServerEvent): MirrorState {
   switch (ev.type) {
     case 'server.hello':
@@ -233,6 +264,13 @@ export function applyEvent(st: MirrorState, ev: WsServerEvent): MirrorState {
       for (const id of ev.working) working[id] = true;
       return { ...st, working, sessions: st.sessions.map((s) => withStatus(s, working)) };
     }
+    case 'approval.request':
+      return applyApprovalRequest(st, {
+        id: ev.id, kind: ev.kind, sessionKey: ev.sessionKey, chatId: ev.chatId, title: ev.title,
+        text: ev.text, command: ev.command, actions: ev.actions, createdAt: ev.createdAt, expiresAt: ev.expiresAt,
+      });
+    case 'approval.resolved':
+      return dropApproval(st, ev.id);
     case 'live.update':
       return applyLive(st, ev);
     case 'live.remove':

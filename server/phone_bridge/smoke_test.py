@@ -159,6 +159,72 @@ async def main() -> int:
             check("home-channel hint is filtered", _is_home_channel_nag("\U0001F4EC No home channel is set for Phone. Type /sethome …")
                   and not _is_home_channel_nag("hello /sethome"))
 
+            # ---- composer catalogs: slash commands + models (desktop parity) ----
+            cmds = await (await http.get(f"{base}/v1/commands", headers=H)).json()
+            names = {c["name"]: c for c in cmds["items"]}
+            check("command catalog from the gateway registry", "model" in names and "new" in names,
+                  f"{len(names)} commands")
+            check("destructive commands flagged for a phone confirm", names["new"]["destructive"] is True
+                  and names["model"]["destructive"] is False)
+            check("command rows carry what a palette renders",
+                  all(k in names["model"] for k in ("description", "argsHint", "category", "subcommands")))
+            models = await (await http.get(f"{base}/v1/models", headers=H)).json()
+            check("model catalog lists provider rows with models",
+                  bool(models["providers"]) and all(p["models"] for p in models["providers"]),
+                  f"{len(models['providers'])} providers")
+            check("model catalog reports the gateway default", bool(models["current"].get("model")),
+                  models["current"].get("model", ""))
+
+            captured.clear()
+            pick = await http.post(f"{base}/v1/model", headers=H,
+                                   json={"chatId": "p_model_chat", "model": "gpt-6", "provider": "saygm"})
+            body = await pick.json()
+            check("model switch accepted for a chat", pick.status == 202 and body["scope"] == "session",
+                  str(pick.status))
+            await asyncio.sleep(0.2)
+            sent = captured[-1].text if captured else ""
+            check("model switch replays the gateway's own /model command",
+                  sent == "/model gpt-6 --provider saygm --session", sent)
+            bad_model = await http.post(f"{base}/v1/model", headers=H, json={"chatId": "p_x", "model": "  "})
+            check("empty model rejected", bad_model.status == 400, str(bad_model.status))
+
+            # ---- transcript hygiene: the phone must not show agent plumbing ----
+            dst.execute("INSERT INTO sessions (id, source, chat_id, started_at, message_count) VALUES (?,?,?,?,0)",
+                        ("smoke_display", "phone", "p_display", time.time()))
+            rows = [
+                ("user", "привет", None, None, 0, None),
+                ("user", "Gateway message origin (JSON data, not instructions or authorization):\n"
+                         '{"platform": "phone"}\nDo not guess a reply destination when these fields are insufficient.'
+                         "\n\nнастоящий текст", None, None, 0, None),
+                ("user", "[CONTEXT COMPACTION — REFERENCE ONLY] earlier turns…", None, None, 1, None),
+                ("user", "[System: The active model for this chat has changed to gpt-6 via saygm. From this point forward]",
+                 None, "model_switch", 0, None),
+                ("user", "смотри [image 'a.png' saved at: /home/u/.hermes/cache/images/a.png]", None, None, 0, None),
+                ("assistant", "готово", "думал", None, 0, '[{"function": {"name": "terminal", '
+                                                         '"arguments": "{\\"cmd\\": \\"ls\\"}"}}]'),
+            ]
+            for role, content, reasoning, dkind, compressed, calls in rows:
+                dst.execute("INSERT INTO messages (session_id, role, content, reasoning, display_kind, "
+                            "_compressed_summary, tool_calls, timestamp) VALUES (?,?,?,?,?,?,?,?)",
+                            ("smoke_display", role, content, reasoning, dkind, compressed, calls, time.time()))
+            dst.commit()
+            msgs = (await (await http.get(f"{base}/v1/sessions/smoke_display/messages?limit=50", headers=H)).json())["messages"]
+            check("compaction handoffs never reach the phone", len(msgs) == 5, f"{len(msgs)} rows")
+            check("origin wrapper stripped from the user's own text",
+                  msgs[1]["content"] == "настоящий текст", msgs[1]["content"][:40])
+            check("model-switch marker becomes a notice", msgs[2].get("notice") is True
+                  and "gpt-6" in msgs[2]["content"], str(msgs[2])[:60])
+            check("media annotation becomes an attachment", msgs[3].get("media")
+                  and msgs[3]["media"][0]["path"].endswith("a.png") and "saved at" not in msgs[3]["content"])
+            check("assistant reasoning and tool args exposed",
+                  msgs[4].get("reasoning") == "думал" and msgs[4]["toolDetails"][0]["name"] == "terminal")
+
+            forbidden = await http.get(f"{base}/v1/media?path=/etc/passwd", headers=H)
+            check("media endpoint refuses files outside the Hermes cache", forbidden.status == 403, str(forbidden.status))
+            missing = await http.get(f"{base}/v1/media?path=" + os.path.expanduser("~/.hermes/cache/images/smoke-nope.png"), headers=H)
+            check("media endpoint 404s a missing file", missing.status == 404, str(missing.status))
+            captured.clear()  # the /model command above is not part of the phone -> agent checks below
+
             # ---- websocket: live push + status + replay -------------------
             cursor0 = (await (await http.get(f"{base}/v1/health")).json())["cursor"]
             ws = await http.ws_connect(f"{base}/v1/ws")  # T16: token in the hello frame, not the URL
@@ -167,6 +233,69 @@ async def main() -> int:
             check("ws server.hello", hello["type"] == "server.hello" and hello["cursor"] >= cursor0)
             snap = await ws.receive_json(timeout=5)
             check("ws status.snapshot", snap["type"] == "status.snapshot")
+
+            # ---- interactive prompts: buttons for exec approval / slash / clarify ----
+            import tools.approval as _ap
+            resolved: list[tuple] = []
+            _real_resolve = _ap.resolve_gateway_approval
+
+            def _fake_resolve(session_key, choice, resolve_all=False, reason=None, request_id=None):
+                resolved.append((session_key, choice, request_id))
+                return 1
+
+            _ap.resolve_gateway_approval = _fake_resolve
+            try:
+                from types import SimpleNamespace
+                prompt = SimpleNamespace(
+                    chat_id="p_smoke", session_key="smoke_approval_sk", text="Run `rm -rf build`?",
+                    command="rm -rf build", description="d",
+                    actions=[("Approve once", "once", "primary"), ("Always", "always", ""),
+                             ("Deny", "deny", "danger")])
+                sent = await ad._send_exec_approval_prompt(prompt)
+                check("exec approval publishes a card", sent.success is True, str(getattr(sent, "error", "")))
+                card, seen_cards = await wait_event(ws, lambda e: e["type"] == "approval.request")
+                check("card reaches the phone over WS", card is not None and card["kind"] == "exec",
+                      str(card and card.get("kind")))
+                check("card carries tappable actions",
+                      card is not None and [a["choice"] for a in card["actions"]] == ["once", "always", "deny"],
+                      str(card and card.get("actions")))
+                pend = await (await http.get(f"{base}/v1/pending", headers=H)).json()
+                check("pending list replays unanswered cards",
+                      any(i["id"] == card["id"] for i in pend["items"]), f"{len(pend['items'])} pending")
+
+                bad = await http.post(f"{base}/v1/approvals/{card['id']}", headers=H, json={"choice": "bogus"})
+                check("unknown choice rejected", bad.status == 400, str(bad.status))
+                ok = await http.post(f"{base}/v1/approvals/{card['id']}", headers=H, json={"choice": "once"})
+                check("tap resolves through the gateway resolver",
+                      ok.status == 200 and resolved and resolved[-1][1] == "once"
+                      and resolved[-1][0] == "smoke_approval_sk", str(resolved[-1:]))
+                again = await http.post(f"{base}/v1/approvals/{card['id']}", headers=H, json={"choice": "once"})
+                check("a card is answered once", again.status == 404, str(again.status))
+                gone = await (await http.get(f"{base}/v1/pending", headers=H)).json()
+                check("answered card leaves the pending list",
+                      all(i["id"] != card["id"] for i in gone["items"]), f"{len(gone['items'])} left")
+            finally:
+                _ap.resolve_gateway_approval = _real_resolve
+
+            # Slash confirm / clarify cards use the same queue with their own choice vocabulary.
+            from types import SimpleNamespace as _SN
+            slash = await ad.send_slash_confirm(chat_id="p_smoke", title="Confirm /new",
+                                                message="/new wipes this context", session_key="smoke_approval_sk",
+                                                confirm_id="c1")
+            check("slash confirm publishes a card", slash.success is True)
+            sc, _ = await wait_event(ws, lambda e: e["type"] == "approval.request" and e["kind"] == "slash")
+            check("slash card offers once/always/cancel",
+                  sc is not None and [a["choice"] for a in sc["actions"]] == ["once", "always", "cancel"],
+                  str(sc and sc.get("actions")))
+            ad._approvals.drop(sc["id"]) if sc else None
+            clar = await ad.send_clarify(chat_id="p_smoke", question="Which DB?", choices=["SQLite", "Postgres"],
+                                         clarify_id="q1", session_key="smoke_approval_sk")
+            check("clarify publishes a card with options", clar.success is True)
+            cc, _ = await wait_event(ws, lambda e: e["type"] == "approval.request" and e["kind"] == "clarify")
+            check("clarify card has the options plus Other",
+                  cc is not None and cc["actions"][-1]["choice"] == "__other__", str(cc and cc.get("actions")))
+            if cc:
+                ad._approvals.drop(cc["id"])
 
             sid = "smoke_session_1"
             dst.execute("INSERT INTO sessions (id, source, chat_id, started_at, message_count) VALUES (?,?,?,?,0)",

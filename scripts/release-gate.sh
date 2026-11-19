@@ -18,6 +18,9 @@ STEPS=(
   # Mobile: tsc --noEmit + node:test suites (bridge client, mirror, format, markdown, lock policy).
   "test:mobile|npm test"
   "test:release-scripts|node --test scripts/release-scripts.test.mjs"
+  # Server-side transcript mapping (state.db rows -> what the phone renders). stdlib only.
+  "test:server-display|python3 server/phone_bridge/display_test.py"
+  "test:server-approvals|python3 server/phone_bridge/approvals_test.py"
   # T16+: a release must embed the PC's real bridge root CA, never the placeholder.
   "tls:root-ca|! openssl x509 -in apps/mobile/bridge_root_ca.pem -noout -subject | grep -q PLACEHOLDER"
 )

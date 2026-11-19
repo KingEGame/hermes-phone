@@ -9,6 +9,8 @@ import Constants from 'expo-constants';
 import { BridgeClient, isBridgeError, newClientMessageId } from './client';
 import {
   applyEvent,
+  dropApproval,
+  setApprovals,
   dropOutbox,
   emptyMirror,
   enqueue,
@@ -48,6 +50,10 @@ interface BridgeApi {
   completePairing: (baseUrl: string, res: PairCompleteResponse) => Promise<void>;
   unpair: () => Promise<void>;
   refreshSessions: () => Promise<void>;
+  /** Re-read the cards waiting for a tap (`GET /v1/pending`). */
+  refreshApprovals: () => Promise<void>;
+  /** Answer a card: choice from its actions, `text` for clarify's "Other". */
+  resolveApproval: (id: string, choice: string, text?: string) => Promise<void>;
   loadOlderSessions: () => Promise<void>;
   refreshHealth: () => Promise<Health | null>;
   /** Load (or incrementally update) a session's messages and keep it live. */
@@ -178,6 +184,24 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     [pairing.pcName],
   );
 
+  const refreshApprovals = useCallback(async () => {
+    try {
+      const { items } = await client.pendingApprovals();
+      update((s) => setApprovals(s, items));
+    } catch {
+      // offline / old bridge: cards keep whatever the socket already delivered
+    }
+  }, [client, update]);
+
+  /** Answer a card; the socket drops it on `approval.resolved`, the local drop covers a lost frame. */
+  const resolveApproval = useCallback(
+    async (id: string, choice: string, text?: string) => {
+      await client.resolveApproval(id, choice, text);
+      update((s) => dropApproval(s, id));
+    },
+    [client, update],
+  );
+
   const refreshSessions = useCallback(async () => {
     if (!pairing.token) return;
     try {
@@ -272,13 +296,15 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, pairing.token]);
 
-  // Every (re)connect: refresh the list and catch up open chats (covers replay limits).
+  // Every (re)connect: refresh the list, catch up open chats, and reload unanswered cards
+  // (a prompt that arrived while the phone was away must still be tappable).
   useEffect(() => {
     if (socketState !== 'open') return;
     void refreshSessions();
     void refreshHealth();
+    void refreshApprovals();
     for (const sid of openSessions.current) void syncSession(sid).catch(() => undefined);
-  }, [socketState, refreshSessions, refreshHealth, syncSession]);
+  }, [socketState, refreshSessions, refreshHealth, syncSession, refreshApprovals]);
 
   // Socket dropped → maybe we changed networks: try every known address, then find out why (401 = revoked).
   useEffect(() => {
@@ -468,6 +494,8 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     completePairing,
     unpair,
     refreshSessions,
+    refreshApprovals,
+    resolveApproval,
     loadOlderSessions,
     refreshHealth,
     openSession,

@@ -1,24 +1,49 @@
-import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
+  Alert,
   FlatList,
-  KeyboardAvoidingView,
+  Image,
+  Keyboard,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { ArrowUp, Camera, FileText, ImageIcon, Paperclip, RotateCw, Wrench, X } from 'lucide-react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  ArrowUp,
+  Camera,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  ImageIcon,
+  Mic,
+  Paperclip,
+  RotateCw,
+  Slash,
+  Sparkles,
+  Square,
+  Wrench,
+  X,
+} from 'lucide-react-native';
 import { humanSize, MAX_ATTACHMENT_BYTES, pickFiles, pickPhotos, takePhoto, totalBytes } from '../bridge/attachments';
-import type { Attachment } from '../bridge/types';
+import { requestRecordingPermission } from '../audio/recording';
+import { HermesSpeech } from '../../modules/hermes-speech';
+import { draftKey, getDraft, setDraft as rememberDraft } from '../bridge/drafts';
+import type { Attachment, Message, ModelCatalog, SlashCommand } from '../bridge/types';
 import { Markdown } from '../components/Markdown';
+import { ApprovalCard } from '../components/ApprovalCard';
+import { LiveFeed } from '../components/LiveFeed';
+import { ModelSheet } from '../components/ModelSheet';
+import { SlashPalette } from '../components/SlashPalette';
 import { useBridge } from '../bridge/BridgeProvider';
 import { buildTranscript, resumeCommand, sessionTitle, sourceLabel, toolsLabel, type ChatItem } from '../bridge/format';
-import { findSessionByChat, liveFor, outboxFor, type LiveItem, type OutboxItem } from '../bridge/mirror';
+import { approvalsFor, findSessionByChat, liveFor, outboxFor, type LiveItem, type OutboxItem } from '../bridge/mirror';
+import { SEND_MODES, showStop, toggleMode, wrapSend, type SendMode } from '../chat/actions';
 import type { ScreenProps } from '../navigation/types';
 import { formatMessageTime } from '../chat/format';
 import { colors, radii, spacing, type, weight } from '../theme';
@@ -31,13 +56,24 @@ type Row =
 export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   const bridge = useBridge();
   const { mirror } = bridge;
+  const insets = useSafeAreaInsets();
   const [sessionId, setSessionId] = useState<string | undefined>(
     route.params.sessionId ?? (route.params.chatId ? findSessionByChat(mirror, route.params.chatId)?.id : undefined),
   );
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() => getDraft(draftKey(route.params.chatId ?? null)));
+  // Drafts live per chat (module store), so switching chats and back restores them.
+  const [draftStoreKey, setDraftStoreKey] = useState(() => draftKey(route.params.chatId ?? null));
+  const applyDraft = (value: string) => {
+    setDraft(value);
+    rememberDraft(draftStoreKey, value);
+  };
   const [files, setFiles] = useState<Attachment[]>([]);
+  const applyDraftRef = useRef(applyDraft);
+  applyDraftRef.current = applyDraft;
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
+  const [listRef, setListRef] = useState<FlatList<Row> | null>(null);
+  const inputRef = useRef<TextInput>(null);
 
   const addFrom = async (pick: () => Promise<Attachment[]>) => {
     setAttachOpen(false);
@@ -60,8 +96,137 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   const chatId = session?.chatId ?? route.params.chatId ?? null;
   const canSend = session ? session.canSend : Boolean(route.params.chatId);
   const messages = sessionId ? mirror.messages[sessionId] : undefined;
-  const pending = outboxFor(mirror, sessionId ? null : chatId, sessionId);
+  const pending = outboxFor(mirror, chatId, sessionId);
   const live = liveFor(mirror, chatId, sessionId);
+
+  // Restore / switch the stored draft when the chat (or its resolved session) changes.
+  useEffect(() => {
+    const key = draftKey(chatId, sessionId);
+    if (key !== draftStoreKey) {
+      setDraftStoreKey(key);
+      setDraft(getDraft(key));
+    }
+  }, [chatId, sessionId, draftStoreKey]);
+
+  // ── Slash commands + models (both come from the PC, same registries the desktop app reads) ──
+  const [commands, setCommands] = useState<SlashCommand[]>([]);
+  const [modelSheet, setModelSheet] = useState(false);
+  const [pickedModel, setPickedModel] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void bridge.client
+      .commands()
+      .then((r) => alive && setCommands(r.items))
+      .catch(() => undefined);
+    void bridge.client
+      .models(sessionId)
+      .then((c) => {
+        if (alive) setCatalog(c);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [bridge.client, sessionId]);
+
+  const currentModel = pickedModel ?? session?.model ?? catalog?.current.model ?? '';
+
+  const applyModel = useCallback(
+    async (pick: { model: string; provider: string }) => {
+      await bridge.client.setModel({ sessionId, chatId: sessionId ? undefined : chatId ?? undefined, ...pick });
+      // The gateway owns the switch: it validates the provider, writes the session row and answers
+      // over the WebSocket ("switched to …" or why it refused). The chip re-reads the truth instead
+      // of trusting the tap — an unconnected provider must not leave a model the chat is not using.
+      setPickedModel(pick.model);
+      setTimeout(() => {
+        void bridge.client
+          .models(sessionId)
+          .then((c) => {
+            setCatalog(c);
+            setPickedModel(null);
+          })
+          .catch(() => setPickedModel(null));
+        void bridge.refreshSessions();
+      }, 1800);
+    },
+    [bridge, chatId, sessionId],
+  );
+
+  // ── Keyboard: pad the composer by the keyboard height (edge-to-edge Android no longer resizes) ──
+  const [keyboard, setKeyboard] = useState(0);
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const show = Keyboard.addListener(showEvt, (e) => {
+      setKeyboard(e.endCoordinates.height);
+      setAttachOpen(false);
+      // Inverted list: offset 0 is the newest message.
+      listRef?.scrollToOffset({ offset: 0, animated: true });
+    });
+    const hide = Keyboard.addListener(hideEvt, () => {
+      setKeyboard(0);
+      listRef?.scrollToOffset({ offset: 0, animated: true });
+    });
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, [listRef]);
+  // Android: RN's reported height is the IME above the app window while SafeAreaView already keeps
+  // the nav bar clear — the two together land on the keyboard's edge. Subtracting inset.bottom left
+  // ~20dp of the composer under the keyboard (measured on a Pixel). iOS keeps the KAV convention.
+  const keyboardPad =
+    keyboard === 0 ? 0 : Platform.OS === 'ios' ? Math.max(0, keyboard - insets.bottom) : keyboard;
+
+  // ── Dictation (on-device Android recognizer; text is inserted like typed text) ──
+  const [sendMode, setSendMode] = useState<SendMode>('queue');
+  const [listening, setListening] = useState(false);
+  const speechBase = useRef('');
+  useEffect(() => {
+    if (!HermesSpeech.available) return;
+    const put = (text: string) => {
+      const base = speechBase.current;
+      const sep = base && !/\s$/.test(base) ? ' ' : '';
+      applyDraftRef.current(`${base}${sep}${text}`);
+    };
+    const offs = [
+      HermesSpeech.on('onPartial', (b) => put(String(b.text ?? ''))),
+      HermesSpeech.on('onResult', (b) => {
+        const text = String(b.text ?? '').trim();
+        if (text) put(text);
+        setListening(false);
+      }),
+      HermesSpeech.on('onError', (b) => {
+        const msg = String(b.message ?? '');
+        setListening(false);
+        if (msg === 'permission') setAttachError('Microphone permission is needed for dictation.');
+        else if (msg === 'unavailable') setAttachError('This phone has no speech recognition service installed.');
+        else if (msg !== 'no-match' && msg !== 'no-speech') setAttachError(`Dictation stopped (${msg}).`);
+      }),
+      HermesSpeech.on('onEnd', () => setListening(false)),
+    ];
+    return () => offs.forEach((off) => off?.());
+  }, []);
+
+  const toggleDictation = useCallback(async () => {
+    if (listening) {
+      HermesSpeech.stop();
+      setListening(false);
+      return;
+    }
+    setAttachError(null);
+    if (!(await requestRecordingPermission())) {
+      setAttachError('Microphone permission is needed for dictation.');
+      return;
+    }
+    speechBase.current = draft;
+    if (HermesSpeech.start()) setListening(true);
+  }, [draft, listening]);
+
+  // Stop dictation when leaving the screen.
+  useEffect(() => () => HermesSpeech.cancel(), []);
 
   // A phone chat turns into a session once the Gateway picks up the first message.
   useEffect(() => {
@@ -80,7 +245,7 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   useLayoutEffect(() => {
     navigation.setOptions({
       headerTitle: () => (
-        <View style={{ maxWidth: 260 }}>
+        <View style={{ maxWidth: 240 }}>
           <Text style={styles.hTitle} numberOfLines={1}>
             {session ? sessionTitle(session) : (route.params.title ?? 'New chat')}
           </Text>
@@ -91,8 +256,23 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
           </Text>
         </View>
       ),
+      headerRight: () =>
+        canSend || session ? (
+          <Pressable
+            style={({ pressed }) => [styles.modelPill, pressed && { backgroundColor: colors.accentSoft }]}
+            onPress={() => setModelSheet(true)}
+            testID="chat-model"
+            accessibilityLabel="Choose model for this chat"
+          >
+            <Sparkles size={13} color={colors.accent} />
+            <Text style={styles.modelPillText} numberOfLines={1}>
+              {shortModel(currentModel) || 'Model'}
+            </Text>
+            <ChevronDown size={12} color={colors.accent} />
+          </Pressable>
+        ) : null,
     });
-  }, [navigation, session, route.params.title, route.params.project]);
+  }, [navigation, session, route.params.title, route.params.project, currentModel, canSend]);
 
   const rows: Row[] = useMemo(() => {
     const base: Row[] = buildTranscript(messages ?? []);
@@ -101,16 +281,26 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
     return base.reverse(); // inverted list: newest first
   }, [messages, pending, live]);
 
+  const approvals = approvalsFor(mirror, chatId, sessionId);
   const streaming = live.some((l) => l.duringTurn && !l.final && l.text.trim());
   const working =
     !streaming && (session?.status === 'working' || (!session && pending.some((p) => p.state === 'sent')));
 
+  /** Stop is a plain gateway command; the busy path interrupts the turn before dispatching it. */
+  const onStop = () => {
+    void bridge.send(sessionId ? { sessionId } : { chatId }, '/stop');
+  };
+
   const onSend = async () => {
-    const text = draft.trim();
+    const raw = draft.trim();
+    const text = wrapSend(raw, sendMode, working);
     if ((!text && !files.length) || (!sessionId && !chatId)) return;
     const toSend = files;
     setDraft('');
+    rememberDraft(draftStoreKey, '');
     setFiles([]);
+    setAttachOpen(false);
+    listRef?.scrollToOffset({ offset: 0, animated: true });
     await bridge.send(sessionId ? { sessionId } : { chatId }, text, toSend);
     if (!sessionId && chatId && !resolving) {
       setResolving(true);
@@ -120,13 +310,22 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
     }
   };
 
+  const onPalettePick = (next: string, command?: SlashCommand) => {
+    if (command?.destructive) {
+      Alert.alert(`/${command.name}`, `${command.description}\n\nThis changes this chat on the PC.`, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Run', style: 'destructive', onPress: () => applyDraft(next) },
+      ]);
+      return;
+    }
+    applyDraft(next);
+  };
+
+  const showPalette = canSend && commands.length > 0 && draft.startsWith('/');
+
   return (
     <SafeAreaView style={styles.root} edges={['bottom']}>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
-      >
+      <View style={[styles.fill, { paddingBottom: keyboardPad }]}>
         {bridge.connection !== 'online' ? (
           <View style={styles.banner}>
             <Text style={styles.bannerText}>
@@ -143,10 +342,15 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
           </View>
         ) : (
           <FlatList
+            ref={(r) => setListRef(r)}
             inverted
             data={rows}
             keyExtractor={(r) => r.key}
-            renderItem={({ item }) => <RowView row={item} onRetry={bridge.retry} onDiscard={bridge.discard} />}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+            renderItem={({ item }) => (
+              <RowView row={item} onRetry={bridge.retry} onDiscard={bridge.discard} mediaSource={bridge.client.mediaSource} />
+            )}
             contentContainerStyle={styles.list}
             ListHeaderComponent={working ? <WorkingRow /> : null}
             ListEmptyComponent={
@@ -156,7 +360,8 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
                 <View style={styles.center}>
                   <Text style={styles.emptyTitle}>Ask Hermes anything</Text>
                   <Text style={styles.emptyText}>
-                    This chat is stored on the PC. Commands like /new, /stop, /model work here too.
+                    This chat is stored on the PC. Type / for commands, hold the mic to dictate, tap the model
+                    chip to switch models.
                   </Text>
                 </View>
               ) : null
@@ -168,6 +373,29 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
           <Text style={styles.origin} numberOfLines={1}>
             Continuing a {sourceLabel(session.source)} session · also on PC: {resumeCommand(session.id)}
           </Text>
+        ) : null}
+        {live.some((l) => l.duringTurn) ? <LiveFeed items={live.filter((l) => l.duringTurn)} /> : null}
+        {approvals.map((a) => (
+          <ApprovalCard
+            key={a.id}
+            approval={a}
+            online={bridge.connection === 'online'}
+            onResolve={(choice, text) => bridge.resolveApproval(a.id, choice, text)}
+          />
+        ))}
+        {canSend && showStop(working) ? (
+          <View style={styles.workingBar}>
+            <Text style={styles.workingBarText} numberOfLines={1}>
+              {SEND_MODES[sendMode].hint}
+            </Text>
+            <Pressable style={styles.modeChip} onPress={() => setSendMode((m) => toggleMode(m))} testID="send-mode">
+              <Text style={styles.modeChipText}>{SEND_MODES[sendMode].label}</Text>
+            </Pressable>
+            <Pressable style={styles.stopChip} onPress={onStop} testID="chat-stop">
+              <Square size={12} color={colors.onDark} />
+              <Text style={styles.stopChipText}>Стоп</Text>
+            </Pressable>
+          </View>
         ) : null}
         {canSend && (files.length || attachError) ? (
           <View style={styles.attachBar}>
@@ -206,8 +434,27 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
             </Pressable>
           </View>
         ) : null}
+        {showPalette ? (
+          <SlashPalette
+            draft={draft}
+            commands={commands}
+            onPick={(next, command) => onPalettePick(next, command)}
+          />
+        ) : null}
         {canSend ? (
           <View style={styles.composer}>
+            <Pressable
+              style={styles.clip}
+              onPress={() => {
+                applyDraft(draft.startsWith('/') ? draft : `/${draft}`);
+                inputRef.current?.focus();
+              }}
+              testID="chat-slash"
+              accessibilityLabel="Commands"
+              hitSlop={6}
+            >
+              <Slash size={19} color={draft.startsWith('/') ? colors.accent : colors.muted} />
+            </Pressable>
             <Pressable
               style={styles.clip}
               onPress={() => setAttachOpen((v) => !v)}
@@ -218,14 +465,26 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
               <Paperclip size={20} color={attachOpen ? colors.accent : colors.muted} />
             </Pressable>
             <TextInput
+              ref={inputRef}
               style={styles.input}
               value={draft}
-              onChangeText={setDraft}
-              placeholder="Message Hermes"
+              onChangeText={applyDraft}
+              placeholder={listening ? 'Listening…' : 'Message Hermes — / for commands'}
               placeholderTextColor={colors.muted}
               multiline
               testID="chat-input"
             />
+            {HermesSpeech.available ? (
+              <Pressable
+                style={[styles.mic, listening && styles.micLive]}
+                onPress={() => void toggleDictation()}
+                testID="chat-mic"
+                accessibilityLabel={listening ? 'Stop dictation' : 'Dictate'}
+                hitSlop={4}
+              >
+                {listening ? <Square size={16} color={colors.onDark} /> : <Mic size={20} color={colors.muted} />}
+              </Pressable>
+            ) : null}
             <Pressable
               style={[styles.send, !draft.trim() && !files.length && { opacity: 0.4 }]}
               disabled={!draft.trim() && !files.length}
@@ -246,9 +505,24 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
             </Text>
           </View>
         ) : null}
-      </KeyboardAvoidingView>
+      </View>
+      <ModelSheet
+        visible={modelSheet}
+        client={bridge.client}
+        sessionId={sessionId}
+        chatId={chatId ?? undefined}
+        current={currentModel}
+        onClose={() => setModelSheet(false)}
+        onPicked={applyModel}
+      />
     </SafeAreaView>
   );
+}
+
+function shortModel(model: string): string {
+  if (!model) return '';
+  const tail = model.includes('/') ? model.slice(model.lastIndexOf('/') + 1) : model;
+  return tail.length > 22 ? `${tail.slice(0, 21)}…` : tail;
 }
 
 function WorkingRow() {
@@ -264,20 +538,22 @@ function RowView({
   row,
   onRetry,
   onDiscard,
+  mediaSource,
 }: {
   row: Row;
   onRetry: (id: string) => Promise<void>;
   onDiscard: (id: string) => void;
+  mediaSource: (path: string) => { uri: string; headers: Record<string, string> };
 }) {
-  if (row.kind === 'tools') {
+  if (row.kind === 'notice') {
     return (
-      <View style={styles.tools}>
-        <Wrench size={13} color={colors.muted} />
-        <Text style={styles.toolsText} numberOfLines={1}>
-          {toolsLabel(row.names, row.count)}
-        </Text>
+      <View style={styles.notice}>
+        <Text style={styles.noticeText}>{row.text}</Text>
       </View>
     );
+  }
+  if (row.kind === 'tools') {
+    return <ToolsRow row={row} />;
   }
   if (row.kind === 'live') {
     const l = row.live;
@@ -330,9 +606,8 @@ function RowView({
     return (
       <View style={styles.userWrap}>
         <View style={styles.userBubble}>
-          <Text selectable style={styles.userText}>
-            {m.content}
-          </Text>
+          {m.content ? <Markdown source={m.content} /> : null}
+          {m.media?.length ? <MediaStrip media={m.media} mediaSource={mediaSource} /> : null}
         </View>
         <Text style={styles.meta}>{formatMessageTime(m.createdAt)}</Text>
       </View>
@@ -340,16 +615,125 @@ function RowView({
   }
   return (
     <View style={styles.assistant}>
-      <Markdown source={m.content} />
+      {m.reasoning ? <ReasoningBlock text={m.reasoning} /> : null}
+      {m.content ? <Markdown source={m.content} /> : null}
       <Text style={styles.meta}>{formatMessageTime(m.createdAt)}</Text>
     </View>
   );
 }
 
+function MediaStrip({
+  media,
+  mediaSource,
+}: {
+  media: NonNullable<Message['media']>;
+  mediaSource: (path: string) => { uri: string; headers: Record<string, string> };
+}) {
+  const images = media.filter((m) => m.kind === 'image');
+  const others = media.filter((m) => m.kind !== 'image');
+  return (
+    <View style={{ gap: 4, marginTop: 4 }}>
+      {images.length ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+          {images.map((m) => (
+            <Image key={m.path} source={mediaSource(m.path)} style={styles.mediaImage} resizeMode="cover" />
+          ))}
+        </ScrollView>
+      ) : null}
+      {others.map((m) => (
+        <Text key={m.path} style={styles.attachLine}>
+          📎 {m.name}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
+function ReasoningBlock({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Pressable onPress={() => setOpen((v) => !v)} style={styles.reasoning} accessibilityLabel="Toggle reasoning">
+      <View style={styles.reasoningHead}>
+        {open ? <ChevronDown size={13} color={colors.muted} /> : <ChevronRight size={13} color={colors.muted} />}
+        <Text style={styles.reasoningTitle}>Reasoning</Text>
+      </View>
+      {open ? <Text style={styles.reasoningText}>{text}</Text> : null}
+    </Pressable>
+  );
+}
+
+function ToolsRow({ row }: { row: Extract<ChatItem, { kind: 'tools' }> }) {
+  const [open, setOpen] = useState(false);
+  const detail = row.calls.length > 0;
+  return (
+    <Pressable
+      onPress={() => detail && setOpen((v) => !v)}
+      style={styles.toolsWrap}
+      accessibilityLabel="Toggle tool details"
+      testID="chat-tools"
+    >
+      <View style={styles.tools}>
+        <Wrench size={13} color={colors.muted} />
+        <Text style={styles.toolsText} numberOfLines={1}>
+          {toolsLabel(row.names, row.count)}
+        </Text>
+        {detail ? <ChevronDown size={12} color={colors.muted} /> : null}
+      </View>
+      {open ? (
+        <View style={styles.toolDetails}>
+          {row.calls.map((call, i) => (
+            <View key={`${call.name}-${i}`} style={styles.toolCall}>
+              <Text style={styles.toolName}>{call.name || 'tool'}</Text>
+              {call.args ? (
+                <Text style={styles.toolCode} numberOfLines={6}>
+                  {prettyArgs(call.args)}
+                </Text>
+              ) : null}
+              {row.results[i] ? (
+                <Text style={styles.toolResult} numberOfLines={8}>
+                  {row.results[i]}
+                </Text>
+              ) : null}
+            </View>
+          ))}
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}
+
+function prettyArgs(raw: string): string {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      const entries = Object.entries(parsed as Record<string, unknown>).map(([k, v]) => {
+        const text = typeof v === 'string' ? v : JSON.stringify(v);
+        return `${k}: ${text}`;
+      });
+      return entries.join('\n');
+    }
+  } catch {
+    // not JSON — show as typed
+  }
+  return raw;
+}
+
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
+  fill: { flex: 1 },
   hTitle: { fontSize: type.body, fontWeight: weight.semibold, color: colors.text },
   hSub: { fontSize: type.meta, color: colors.muted },
+  modelPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: 150,
+    backgroundColor: colors.accentSoft,
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 5,
+  },
+  modelPillText: { fontSize: 12, color: colors.accent, fontWeight: weight.semibold, flexShrink: 1 },
   banner: { backgroundColor: colors.warnSoft, padding: spacing.sm, paddingHorizontal: spacing.md },
   bannerText: { color: colors.warnText, fontSize: type.meta, lineHeight: 18 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl, gap: spacing.xs },
@@ -375,20 +759,82 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs,
     marginRight: spacing.lg,
   },
+  noticeText: { fontSize: 12, color: colors.muted },
   failRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, maxWidth: '85%' },
   failText: { flexShrink: 1, fontSize: 12, color: colors.dangerText },
+  toolsWrap: { alignSelf: 'flex-start', maxWidth: '92%', gap: 4 },
   tools: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    alignSelf: 'flex-start',
     backgroundColor: colors.surfaceMuted,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.sm,
     paddingVertical: 4,
-    maxWidth: '90%',
+    maxWidth: '100%',
   },
-  toolsText: { fontSize: 12, color: colors.muted },
+  toolsText: { fontSize: 12, color: colors.muted, flexShrink: 1 },
+  toolDetails: {
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderRadius: radii.sm,
+    padding: spacing.xs,
+    gap: spacing.xs,
+  },
+  toolCall: { gap: 2 },
+  toolName: { fontSize: 12, fontWeight: weight.semibold, color: colors.text },
+  toolCode: {
+    fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
+    fontSize: 11,
+    color: colors.muted,
+  },
+  toolResult: {
+    fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
+    fontSize: 11,
+    color: colors.text,
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: 6,
+    padding: 6,
+  },
+  reasoning: {
+    borderLeftWidth: 2,
+    borderLeftColor: colors.border,
+    paddingLeft: spacing.xs,
+    marginBottom: 2,
+    maxWidth: '95%',
+  },
+  reasoningHead: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  reasoningTitle: { fontSize: 12, color: colors.muted, fontWeight: weight.semibold },
+  reasoningText: { fontSize: 12, color: colors.muted, lineHeight: 17, marginTop: 2 },
+  workingBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 6,
+    backgroundColor: colors.surface,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  workingBarText: { flex: 1, fontSize: 11, color: colors.muted },
+  modeChip: {
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surfaceMuted,
+  },
+  modeChipText: { fontSize: 11, color: colors.text, fontWeight: weight.semibold },
+  stopChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.danger,
+  },
+  stopChipText: { fontSize: 11, color: colors.onDark, fontWeight: weight.semibold },
   workingRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingVertical: spacing.xs },
   workingText: { fontSize: type.meta, color: colors.accent, fontWeight: weight.semibold },
   attachBar: { paddingHorizontal: spacing.sm, paddingTop: spacing.xs, gap: 6 },
@@ -404,6 +850,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   thumb: { width: 32, height: 32, borderRadius: 6 },
+  mediaImage: { width: 132, height: 132, borderRadius: radii.sm, backgroundColor: colors.surfaceMuted },
   attachName: { flex: 1, fontSize: type.meta, color: colors.text },
   attachMenu: {
     flexDirection: 'row',
@@ -423,7 +870,9 @@ const styles = StyleSheet.create({
   },
   attachOptText: { fontSize: type.meta, color: colors.text },
   attachLine: { fontSize: type.meta, color: colors.muted, marginTop: 2 },
-  clip: { justifyContent: 'center', paddingHorizontal: 4 },
+  // Composer icons sit on the input's centre line: a 44-high box centred on itself, so the row's
+  // flex-end alignment (needed for a growing multiline input) does not drop them to the bottom edge.
+  clip: { width: 32, height: 44, alignItems: 'center', justifyContent: 'center' },
   composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',
@@ -444,6 +893,8 @@ const styles = StyleSheet.create({
     fontSize: type.body,
     color: colors.text,
   },
+  mic: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
+  micLive: { backgroundColor: colors.danger, borderRadius: 22, width: 40, height: 44, alignItems: 'center' },
   send: {
     width: 44,
     height: 44,

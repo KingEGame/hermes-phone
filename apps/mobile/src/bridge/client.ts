@@ -2,8 +2,10 @@
  * REST client for the Hermes Gateway phone bridge. Pure (fetch is injectable) — unit-tested in Node.
  */
 import type {
+  ApprovalRequest,
   Attachment,
   Health,
+  ModelCatalog,
   Project,
   ProjectRef,
   PairRequestResponse,
@@ -14,6 +16,8 @@ import type {
   SendResponse,
   Session,
   SessionsPage,
+  SetModelResponse,
+  SlashCommand,
 } from './types';
 
 export class BridgeError extends Error {
@@ -247,6 +251,46 @@ export class BridgeClient {
   /** Which Hermes session a phone chat turned into (null until the agent picked it up). */
   chatSession(chatId: string): Promise<{ chatId: string; sessionId: string | null }> {
     return this.request('GET', `/v1/chats/${encodeURIComponent(chatId)}/session`);
+  }
+
+  /** Slash-command catalog from the gateway's own registry (desktop composer parity). */
+  commands(refresh = false): Promise<{ items: SlashCommand[] }> {
+    return this.request('GET', `/v1/commands${refresh ? '?refresh=1' : ''}`);
+  }
+
+  /** Provider/model catalog (same inventory as the desktop picker) + the chat's current model. */
+  models(sessionId?: string, refresh = false): Promise<ModelCatalog> {
+    const qs = new URLSearchParams();
+    if (sessionId) qs.set('session', sessionId);
+    if (refresh) qs.set('refresh', '1');
+    const s = qs.toString();
+    return this.request('GET', `/v1/models${s ? `?${s}` : ''}`);
+  }
+
+  /** Switch THIS chat's model — the gateway runs its own `/model … --session` (guards, override, DB). */
+  setModel(body: { sessionId?: string; chatId?: string; model: string; provider?: string }): Promise<SetModelResponse> {
+    return this.request('POST', '/v1/model', body);
+  }
+
+  /** Cards still waiting for a tap (reconnect-safe: re-read after every hello). */
+  pendingApprovals(): Promise<{ items: ApprovalRequest[] }> {
+    return this.request('GET', '/v1/pending');
+  }
+
+  /**
+   * Answer one card: `choice` comes from its `actions` (exec: once/session/always/deny,
+   * slash: once/always/cancel, clarify: the option text or `__other__` + `text`).
+   */
+  resolveApproval(id: string, choice: string, text?: string): Promise<{ ok: boolean; id: string; choice: string }> {
+    return this.request('POST', `/v1/approvals/${encodeURIComponent(id)}`, text ? { choice, text } : { choice });
+  }
+
+  /** Image source for a transcript attachment: the bridge serves Hermes cache files, auth via header. */
+  mediaSource(path: string): { uri: string; headers: Record<string, string> } {
+    return {
+      uri: `${this.baseUrl}/v1/media?path=${encodeURIComponent(path)}`,
+      headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+    };
   }
 }
 

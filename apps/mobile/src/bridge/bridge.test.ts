@@ -4,7 +4,11 @@ import { BridgeClient, BridgeError, normalizeBaseUrl, wsUrl } from './client';
 import { describeError, parsePairPayload } from './errors';
 import { buildTranscript, relativeTime, sessionTitle, toolsLabel } from './format';
 import {
+  applyApprovalRequest,
   applyEvent,
+  approvalsFor,
+  dropApproval,
+  setApprovals,
   emptyMirror,
   enqueue,
   markOutbox,
@@ -227,7 +231,7 @@ describe('format', () => {
       msg(7, { role: 'assistant', content: 'Here they are' }),
     ]);
     assert.deepEqual(
-      items.map((i) => (i.kind === 'tools' ? `tools:${i.names.join('+')}:${i.count}` : i.message.id)),
+      items.map((i) => (i.kind === 'tools' ? `tools:${i.names.join('+')}:${i.count}` : i.kind === 'notice' ? `notice:${i.text}` : i.message.id)),
       [2, 'tools:terminal+read_file:3', 7],
     );
     assert.equal(toolsLabel(['terminal', 'read_file'], 3), 'Used terminal, read_file · 3 calls');
@@ -236,6 +240,92 @@ describe('format', () => {
     assert.equal(sessionTitle({ id: 'x', title: 'x', preview: '**Fix** the bug' }), 'Fix the bug');
     assert.equal(relativeTime(new Date(Date.now() - 5 * 60_000).toISOString()), '5m');
     assert.equal(relativeTime(null), '');
+  });
+
+  it('renders machine-authored user rows as notices, not bubbles', () => {
+    const items = buildTranscript([
+      msg(1, { role: 'user', content: 'привет' }),
+      msg(2, { role: 'user', content: 'Модель переключена на gpt-6 (saygm)', notice: true, displayKind: 'model_switch' }),
+      msg(3, { content: 'готово' }),
+    ]);
+    assert.deepEqual(items.map((i) => i.kind), ['message', 'notice', 'message']);
+    const notice = items[1];
+    assert.ok(notice.kind === 'notice' && notice.text.includes('Модель'));
+  });
+
+  it('keeps a user turn that is only an attachment', () => {
+    const items = buildTranscript([
+      msg(1, { role: 'user', content: '', media: [{ kind: 'image', name: 'a.png', path: '/p/a.png' }] }),
+    ]);
+    assert.equal(items.length, 1);
+    assert.ok(items[0]!.kind === 'message' && items[0].message.media?.[0]?.path === '/p/a.png');
+  });
+
+  it('carries tool arguments and results into the tools row', () => {
+    const items = buildTranscript([
+      msg(1, { role: 'assistant', content: '', toolDetails: [{ name: 'terminal', args: '{"cmd":"ls"}' }] }),
+      msg(2, { role: 'tool', content: 'file.txt', toolName: 'terminal' }),
+    ]);
+    const row = items[0];
+    assert.ok(row.kind === 'tools');
+    assert.equal(row.calls[0]!.name, 'terminal');
+    assert.equal(row.results[0], 'file.txt');
+    assert.equal(row.count, 1);
+  });
+});
+
+describe('approval cards', () => {
+  const card = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    kind: 'exec' as const,
+    sessionKey: 'sk',
+    chatId: 'p_1',
+    title: 'Approve this command?',
+    text: 'run rm -rf build',
+    command: 'rm -rf build',
+    actions: [{ label: 'Approve once', choice: 'once', style: 'primary' }],
+    createdAt: 1_800_000_000,
+    expiresAt: 1_800_000_900,
+    ...over,
+  });
+
+  it('adds cards once and replaces a repeat of the same id', () => {
+    let st = emptyMirror;
+    st = applyApprovalRequest(st, card('a'));
+    st = applyApprovalRequest(st, card('a', { title: 'updated' }));
+    assert.equal(st.approvals.length, 1);
+    assert.equal(st.approvals[0]!.title, 'updated');
+  });
+
+  it('keeps the list oldest-first and drops answered cards', () => {
+    let st = emptyMirror;
+    st = applyApprovalRequest(st, card('b', { createdAt: 20 }));
+    st = applyApprovalRequest(st, card('a', { createdAt: 10 }));
+    assert.deepEqual(st.approvals.map((x) => x.id), ['a', 'b']);
+    st = dropApproval(st, 'a');
+    assert.deepEqual(st.approvals.map((x) => x.id), ['b']);
+    assert.equal(dropApproval(st, 'nope'), st, 'unknown id keeps the same object');
+  });
+
+  it('matches a chat by id and a foreign session by its route', () => {
+    let st = emptyMirror;
+    st = applyApprovalRequest(st, card('phone', { chatId: 'p_1' }));
+    st = applyApprovalRequest(st, card('foreign', { chatId: 'r_sid9' }));
+    assert.deepEqual(approvalsFor(st, 'p_1').map((x) => x.id), ['phone']);
+    assert.deepEqual(approvalsFor(st, null, 'sid9').map((x) => x.id), ['foreign']);
+    assert.deepEqual(approvalsFor(st, 'p_other'), []);
+  });
+
+  it('replaces the whole list from /v1/pending without duplicates', () => {
+    const st = setApprovals(emptyMirror, [card('a'), card('a'), card('b', { createdAt: 5 })]);
+    assert.deepEqual(st.approvals.map((x) => x.id), ['b', 'a']);
+  });
+
+  it('WS events add and remove cards', () => {
+    let st = applyEvent(emptyMirror, { type: 'approval.request', ...card('x') });
+    assert.equal(st.approvals.length, 1);
+    st = applyEvent(st, { type: 'approval.resolved', id: 'x', choice: 'once', sessionKey: 'sk', chatId: 'p_1' });
+    assert.equal(st.approvals.length, 0);
   });
 });
 

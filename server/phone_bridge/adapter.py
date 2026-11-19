@@ -54,6 +54,15 @@ try:
 except ImportError:  # loaded as a top-level module (tests)
     from projects import ChatProjects, ProjectIndex, prompt_section  # type: ignore[no-redef]
 
+try:
+    from . import approvals as phone_approvals
+    from . import catalog as command_catalog
+    from . import display as message_display
+except ImportError:  # loaded as a top-level module (tests)
+    import approvals as phone_approvals  # type: ignore[no-redef]
+    import catalog as command_catalog  # type: ignore[no-redef]
+    import display as message_display  # type: ignore[no-redef]
+
 logger = logging.getLogger(__name__)
 
 API_VERSION = 1
@@ -275,7 +284,7 @@ class StateReader:
 
     def session_row(self, session_id: str) -> Optional[dict[str, Any]]:
         with self._conn() as c:
-            r = c.execute("SELECT id, source, chat_id, ended_at, COALESCE(title, display_name) AS title "
+            r = c.execute("SELECT id, source, chat_id, ended_at, model, COALESCE(title, display_name) AS title "
                           "FROM sessions WHERE id=?", (session_id,)).fetchone()
         return dict(r) if r else None
 
@@ -334,36 +343,59 @@ class StateReader:
         return r[0] if r else None
 
     @staticmethod
-    def _msg(r: sqlite3.Row) -> dict[str, Any]:
-        calls = None
-        if r["tool_calls"]:
-            try:
-                calls = [(tc.get("function") or {}).get("name") or tc.get("name") for tc in json.loads(r["tool_calls"])]
-            except (ValueError, AttributeError, TypeError):
-                calls = None
-        return {"id": r["id"], "sessionId": r["session_id"], "role": r["role"], "content": r["content"] or "",
-                "toolName": r["tool_name"], "toolCalls": calls, "createdAt": _iso(r["timestamp"]),
-                "finishReason": r["finish_reason"]}
+    def _msg(r: sqlite3.Row) -> Optional[dict[str, Any]]:
+        """One wire message, or None for rows that belong to the agent's context, not the transcript."""
+        row = dict(r)
+        row["createdAt"] = _iso(row.get("timestamp"))
+        msg = message_display.message(row)
+        if msg is None:
+            return None
+        details = msg.get("toolDetails") or []
+        # Kept for older clients: the plain tool names, same shape as before.
+        msg["toolCalls"] = [d.get("name") for d in details if d.get("name")] or None
+        msg["toolName"] = row.get("tool_name")
+        return msg
 
-    _MSG_COLS = "id, session_id, role, content, tool_calls, tool_name, timestamp, finish_reason"
+    _MSG_COLS = ("id, session_id, role, content, tool_calls, tool_name, tool_call_id, timestamp, "
+                 "finish_reason, reasoning, display_kind, message_uid, "
+                 "COALESCE(_compressed_summary, 0) AS _compressed_summary")
+
+    @classmethod
+    def _msgs(cls, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+        return [m for m in (cls._msg(r) for r in rows) if m]
+
+    @staticmethod
+    def _dedupe_by_uid(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
+        """Rows must be in ASCENDING id order.
+
+        The gateway re-inserts busy/steer/compacted rows under the same
+        message_uid with active=1; keep only the newest row per
+        (role, message_uid) so the phone never sees the same message twice.
+        """
+        kept: dict[tuple, int] = {}
+        for r in rows:
+            if r["message_uid"]:
+                kept[(r["role"], r["message_uid"])] = r["id"]
+        return [r for r in rows if not r["message_uid"]
+                or kept.get((r["role"], r["message_uid"])) == r["id"]]
 
     def messages(self, session_id: str, after: int, limit: int) -> list[dict[str, Any]]:
         with self._conn() as c:
             rows = c.execute(f"SELECT {self._MSG_COLS} FROM messages WHERE session_id=? AND id>? AND active=1 "
                              "ORDER BY id LIMIT ?", (session_id, after, limit)).fetchall()
-        return [self._msg(r) for r in rows]
+        return self._msgs(self._dedupe_by_uid(list(rows)))
 
     def tail(self, session_id: str, limit: int) -> list[dict[str, Any]]:
         with self._conn() as c:
             rows = c.execute(f"SELECT {self._MSG_COLS} FROM messages WHERE session_id=? AND active=1 "
                              "ORDER BY id DESC LIMIT ?", (session_id, limit)).fetchall()
-        return [self._msg(r) for r in reversed(rows)]
+        return self._msgs(self._dedupe_by_uid(list(reversed(rows))))
 
     def since(self, after: int, limit: int) -> list[dict[str, Any]]:
         with self._conn() as c:
             rows = c.execute(f"SELECT {self._MSG_COLS} FROM messages WHERE id>? AND active=1 ORDER BY id LIMIT ?",
                              (after, limit)).fetchall()
-        return [self._msg(r) for r in rows]
+        return self._msgs(self._dedupe_by_uid(list(rows)))
 
 
 # ── T16: tus upload store ────────────────────────────────────────────────────
@@ -570,6 +602,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         self._notify = _truthy(extra.get("notify", True))
         self._notify_id: Optional[str] = None
         self._projects = ProjectIndex()
+        # Decisions the phone can answer with a tap (exec approval / slash confirm / clarify).
+        self._approvals = phone_approvals.ApprovalQueue()
         self._chat_projects = ChatProjects(Path(extra.get("projects_path") or self._bridge_home / "projects.json"))
         # T16: tus uploads
         mate_data = Path(extra.get("mate_data") or os.path.expanduser("~/mate-data"))
@@ -601,6 +635,12 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_post("/v1/pair/start", self._h_pair_start)
             r.add_post("/v1/pair/complete", self._h_pair_complete)
             r.add_get("/v1/projects", self._h_projects)
+            r.add_get("/v1/commands", self._h_commands)
+            r.add_get("/v1/models", self._h_models)
+            r.add_post("/v1/model", self._h_set_model)
+            r.add_get("/v1/media", self._h_media)
+            r.add_get("/v1/pending", self._h_pending)
+            r.add_post("/v1/approvals/{aid}", self._h_resolve_approval)
             r.add_get("/v1/sessions", self._h_sessions)
             r.add_get("/v1/sessions/{sid}", self._h_session)
             r.add_get("/v1/sessions/{sid}/messages", self._h_messages)
@@ -694,6 +734,55 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
     async def delete_message(self, chat_id: str, message_id: str) -> bool:
         await self._live(chat_id, message_id, None)
         return True
+
+    # interactive prompts: exec approval / slash confirm / clarify -----------------
+    async def _push_approval(self, *, kind: str, chat_id: str, session_key: str, title: str,
+                             text: str, actions: list[dict[str, str]], command: Optional[str] = None,
+                             confirm_id: Optional[str] = None, request_id: Optional[str] = None,
+                             ttl_s: Optional[float] = None) -> SendResult:
+        """Publish one card and remember it until a tap (or the gateway's own timeout)."""
+        if not self._clients:
+            # Nobody can tap: let the gateway fall back to its /approve-style text prompt.
+            return SendResult(success=False, error="no phone connected")
+        pending = await asyncio.to_thread(
+            self._approvals.add, kind=kind, session_key=session_key, chat_id=chat_id, title=title,
+            text=text, actions=actions, command=command, confirm_id=confirm_id,
+            request_id=request_id, ttl_s=ttl_s)
+        await self._broadcast({**pending.event(), "type": "approval.request"})
+        self._wake.set()
+        return SendResult(success=True, message_id=pending.id)
+
+    async def _send_exec_approval_prompt(self, prompt: Any) -> SendResult:
+        """Buttons for a dangerous command; the phone answers via POST /v1/approvals/{id}."""
+        request_id = None
+        try:  # exact id when the gateway exposes it, so two queued prompts cannot swap answers
+            from tools.approval import list_gateway_approvals
+            snapshots = await asyncio.to_thread(list_gateway_approvals, prompt.session_key)
+            match = [s for s in reversed(snapshots) if str(s.get("command") or "") == str(prompt.command or "")]
+            request_id = str(match[0].get("request_id") or "") or None if match else None
+        except Exception:
+            request_id = None
+        return await self._push_approval(
+            kind="exec", chat_id=prompt.chat_id, session_key=prompt.session_key,
+            title="Approve this command?", text=prompt.text,
+            actions=phone_approvals.exec_actions(list(prompt.actions or [])),
+            command=prompt.command, request_id=request_id)
+
+    async def send_slash_confirm(self, chat_id: str, title: str, message: str, session_key: str,
+                                 confirm_id: str, metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        return await self._push_approval(
+            kind="slash", chat_id=chat_id, session_key=session_key, title=title or "Confirm",
+            text=message, actions=phone_approvals.slash_actions(), confirm_id=confirm_id)
+
+    async def send_clarify(self, chat_id: str, question: str, choices: Optional[list], clarify_id: str,
+                           session_key: str, metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        if not choices:
+            return await super().send_clarify(chat_id=chat_id, question=question, choices=None,
+                                              clarify_id=clarify_id, session_key=session_key,
+                                              metadata=metadata)
+        return await self._push_approval(
+            kind="clarify", chat_id=chat_id, session_key=session_key, title="Hermes asks",
+            text=question, actions=phone_approvals.clarify_actions(list(choices)), confirm_id=clarify_id)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": f"phone:{chat_id[:8]}", "type": "dm", "chat_id": chat_id}
@@ -1115,6 +1204,143 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             p.pop("_last", None)
         return web.json_response({"items": out})
 
+    async def _h_commands(self, request: "web.Request") -> "web.Response":
+        """Slash-command catalog for the composer's `/` palette — the gateway's own registry."""
+        refresh = _truthy(request.query.get("refresh"))
+        items = await asyncio.to_thread(command_catalog.command_catalog, refresh)
+        return web.json_response({"items": items})
+
+    async def _h_models(self, request: "web.Request") -> "web.Response":
+        """Provider/model catalog (same inventory as the desktop picker) + the chat's current model."""
+        refresh = _truthy(request.query.get("refresh"))
+        data = await asyncio.to_thread(command_catalog.model_catalog, refresh)
+        current = dict(data.get("current") or {})
+        sid = request.query.get("session")
+        if sid:
+            row = await asyncio.to_thread(self._state.session_row, sid)
+            if row and row.get("model"):
+                current["model"] = row["model"]
+        return web.json_response({"current": current, "providers": data.get("providers") or []})
+
+    async def _h_set_model(self, request: "web.Request") -> "web.Response":
+        """Switch THIS chat's model by replaying the gateway's own ``/model … --session`` command.
+
+        The gateway owns validation, cost guards, the session override, the DB write and the agent
+        eviction; the phone only supplies the pick. Its reply arrives over the WebSocket as a notice.
+        """
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except ValueError:
+            return self._err(400, "VALIDATION_ERROR", "invalid JSON")
+        target = str((body or {}).get("model") or "").strip()
+        provider = str((body or {}).get("provider") or "").strip()
+        sid = str((body or {}).get("sessionId") or "").strip()
+        if not target or any(ch in target for ch in "\n\r") or any(ch in provider for ch in "\n\r"):
+            return self._err(400, "VALIDATION_ERROR", "model is required")
+        chat_id = str((body or {}).get("chatId") or "").strip()
+        if sid:
+            row = await asyncio.to_thread(self._state.session_row, sid)
+            if not row:
+                return self._err(404, "SESSION_NOT_FOUND", "no such session")
+            if row["source"] in HIDDEN_SOURCES:
+                return self._err(403, "SESSION_READ_ONLY", "internal sessions cannot be changed")
+            # A phone session keeps its chat; any other session gets the same stable route /v1/sessions uses.
+            chat_id = row["chat_id"] if row["source"] == "phone" and row["chat_id"] else f"r_{sid}"
+        if not chat_id:
+            return self._err(400, "VALIDATION_ERROR", "sessionId or chatId is required")
+        msg_id = f"m_{uuid.uuid4().hex[:16]}"
+        device_id = request["device_id"]
+        source = self.build_source(chat_id=chat_id, chat_name=f"phone:{chat_id[:10]}", chat_type="dm",
+                                   user_id=device_id, user_name=self._devices.device_name(device_id),
+                                   message_id=msg_id)
+        if sid:
+            err = await self._bind_route(source, sid)
+            if err:
+                return self._err(503, "BIND_FAILED", f"could not attach to the session: {err}")
+        command = f"/model {target}" + (f" --provider {provider}" if provider else "") + " --session"
+        event = self._event(source, command, msg_id, [], {"device": device_id, "session": sid or None})
+        asyncio.create_task(self.handle_message(event), name=f"phone-model-{msg_id[-8:]}")
+        self._wake.set()
+        return web.json_response({"accepted": True, "model": target, "provider": provider,
+                                  "scope": "session", "chatId": chat_id}, status=202)
+
+    async def _h_media(self, request: "web.Request") -> "web.Response":
+        """Serve a cached media file the transcript points at (Hermes cache only, read-only)."""
+        raw = str(request.query.get("path") or "").strip()
+        if not raw:
+            return self._err(400, "VALIDATION_ERROR", "path is required")
+        root = Path(os.path.realpath(os.path.expanduser("~/.hermes/cache")))
+        try:
+            target = Path(os.path.realpath(os.path.expanduser(raw)))
+        except (OSError, ValueError):
+            return self._err(400, "BAD_PATH", "unusable path")
+        if target != root and root not in target.parents:
+            return self._err(403, "FORBIDDEN", "only Hermes cache files are served")
+        if not target.is_file():
+            return self._err(404, "NOT_FOUND", "no such file")
+        try:
+            if target.stat().st_size > MAX_UPLOAD_BYTES:
+                return self._err(413, "TOO_LARGE", "file is too large to preview")
+        except OSError:
+            return self._err(404, "NOT_FOUND", "no such file")
+        return web.FileResponse(target)
+
+    async def _h_pending(self, request: "web.Request") -> "web.Response":
+        """Cards still waiting for a tap (reconnect-safe: the app re-reads this on every hello)."""
+        items = await asyncio.to_thread(self._approvals.list)
+        return web.json_response({"items": [p.event() for p in items]})
+
+    async def _h_resolve_approval(self, request: "web.Request") -> "web.Response":
+        """Answer one card. The gateway's own resolver unblocks the waiting turn; we only forward."""
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except ValueError:
+            return self._err(400, "VALIDATION_ERROR", "invalid JSON")
+        choice = str((body or {}).get("choice") or "").strip()
+        text = str((body or {}).get("text") or "").strip()
+        aid = request.match_info["aid"]
+        pending = await asyncio.to_thread(self._approvals.take, aid)
+        if pending is None:
+            return self._err(404, "UNKNOWN_APPROVAL", "this prompt is gone (expired or already answered)")
+        if pending.kind == "clarify" and choice == phone_approvals.OTHER:
+            choice = text
+        if not phone_approvals.valid_choice(pending, choice):
+            # Put it back: a bad tap must not destroy an answerable card.
+            self._approvals._items[aid] = pending
+            return self._err(400, "VALIDATION_ERROR", f"unknown choice {choice!r}")
+        try:
+            ok, detail = await self._apply_approval(pending, choice, text)
+        except Exception as e:  # never lose the card to an internal rename
+            self._approvals._items[aid] = pending
+            logger.warning("[phone] approval %s failed: %s", aid, e)
+            return self._err(502, "RESOLVE_FAILED", str(e))
+        if not ok:
+            return self._err(409, "ALREADY_RESOLVED", detail or "no longer pending on the PC")
+        await self._broadcast({"type": "approval.resolved", "id": aid, "choice": choice,
+                               "sessionKey": pending.session_key, "chatId": pending.chat_id})
+        return web.json_response({"ok": True, "id": aid, "choice": choice})
+
+    async def _apply_approval(self, pending: Any, choice: str, text: str) -> tuple[bool, str]:
+        """Call the resolver that belongs to this kind. Returns (handled, detail)."""
+        if pending.kind == "exec":
+            from tools.approval import resolve_gateway_approval
+            n = await asyncio.to_thread(resolve_gateway_approval, pending.session_key, choice,
+                                        False, text or None, pending.request_id)
+            return bool(n), ""
+        if pending.kind == "slash":
+            from tools.slash_confirm import resolve as resolve_slash
+            reply = await resolve_slash(pending.session_key, pending.confirm_id or "", choice)
+            if reply:
+                await self.send(chat_id=pending.chat_id, content=reply)
+            return reply is not None, "the confirmation already expired"
+        if pending.kind == "clarify":
+            from tools import clarify_gateway
+            if not choice:  # "Other" with no text yet: wait for the next message
+                clarify_gateway.mark_awaiting_text(pending.confirm_id or "")
+                return True, ""
+            return bool(clarify_gateway.resolve_gateway_clarify(pending.confirm_id or "", choice)), ""
+        return False, f"unknown prompt kind {pending.kind!r}"
+
     async def _h_sessions(self, request: "web.Request") -> "web.Response":
         q = request.query
         try:
@@ -1425,8 +1651,35 @@ load(); setInterval(load, 1500);
             sid = getattr(entry, "session_id", None)
             if sid:
                 self._chat_projects.set_session(sid, slug)
+                await self._pin_project_cwd(sid, slug)
         except Exception as e:
             logger.debug("[phone] project pre-resolve failed: %s", e)
+
+    async def _pin_project_cwd(self, sid: str, slug: str) -> None:
+        """Record the project folder as this session's cwd.
+
+        The gateway passes no per-session cwd, so a phone session would otherwise have ``cwd = NULL``:
+        the PC's sidebar/project tree could not file it under the project and tools would start in
+        whatever directory the gateway was launched from. Writing the same cwd row a ``cd`` writes
+        makes the phone chat a first-class project session on every client.
+        """
+        project = await asyncio.to_thread(self._projects.get, slug)
+        path = (project or {}).get("path")
+        if not path or not os.path.isdir(path):
+            return
+        runner = getattr(self, "gateway_runner", None)
+        db = getattr(runner, "_session_db", None)
+        if db is not None and hasattr(db, "update_session_cwd"):
+            try:
+                await asyncio.to_thread(db.update_session_cwd, sid, path)
+            except Exception as e:  # never block a message on bookkeeping
+                logger.debug("[phone] project cwd write failed: %s", e)
+        try:
+            from tools.terminal_tool import get_session_cwd, record_session_cwd
+            if not get_session_cwd(sid):
+                record_session_cwd(sid, path)
+        except Exception as e:
+            logger.debug("[phone] project cwd pin skipped: %s", e)
 
     async def _read_message(self, request: "web.Request") -> tuple[str, str, list[Any]] | "web.Response":
         """JSON ``{text, clientMessageId}`` or multipart (``text``, ``clientMessageId``, ``file`` parts).
@@ -1611,7 +1864,7 @@ load(); setInterval(load, 1500);
                             return ws
                         client.device_id = device_id
                         authenticated = True
-                    client.sessions = {s for s in frame.get("sessions", []) if isinstance(s, str)}
+                    client.sessions = {s for s in (frame.get("sessions") or []) if isinstance(s, str)}
                     hello: dict[str, Any] = {"type": "server.hello", "apiVersion": API_VERSION,
                                               "cursor": self._cursor, "serverTime": _iso(time.time())}
                     if rotated:
@@ -1640,9 +1893,9 @@ load(); setInterval(load, 1500);
                         }
                         await ws.send_json(presence_ev)
                 elif kind == "client.subscribe":
-                    client.sessions |= {s for s in frame.get("sessions", []) if isinstance(s, str)}
+                    client.sessions |= {s for s in (frame.get("sessions") or []) if isinstance(s, str)}
                 elif kind == "client.unsubscribe":
-                    client.sessions -= set(frame.get("sessions", []))
+                    client.sessions -= set(frame.get("sessions") or [])
                 elif kind == "ping":
                     await ws.send_json({"type": "pong", "ts": frame.get("ts") or int(time.time() * 1000)})
                 else:

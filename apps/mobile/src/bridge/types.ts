@@ -87,9 +87,96 @@ export interface Message {
   role: Role;
   content: string;
   toolName: string | null;
+  /** Tool names only (kept for older clients); `toolDetails` carries the arguments. */
   toolCalls: string[] | null;
   createdAt: string | null;
   finishReason: string | null;
+  /** Machine-authored user row (e.g. a model switch) — render as a system line, not a bubble. */
+  notice?: boolean;
+  displayKind?: string | null;
+  /** Attachments the user sent with this message (served from the PC's Hermes cache). */
+  media?: MediaRef[];
+  /** The assistant's thinking, when the PC stored it. */
+  reasoning?: string | null;
+  /** Tool calls of this assistant turn with their JSON arguments. */
+  toolDetails?: ToolCall[];
+  toolCallId?: string | null;
+}
+
+export interface MediaRef {
+  kind: string;
+  name: string;
+  path: string;
+}
+
+export interface ToolCall {
+  name: string;
+  args: string;
+}
+
+/** A gateway slash command (the same registry the desktop composer's `/` popover uses). */
+export interface SlashCommand {
+  name: string;
+  description: string;
+  argsHint: string;
+  category: string;
+  subcommands: string[];
+  argumentMode: string | null;
+  aliases: string[];
+  /** Asks for a confirm tap on the phone (new/reset/undo/compress). */
+  destructive: boolean;
+}
+
+export interface ModelOption {
+  id: string;
+  vision?: boolean;
+  tools?: boolean;
+  reasoning?: boolean;
+}
+
+export interface ModelProvider {
+  slug: string;
+  name: string;
+  models: ModelOption[];
+}
+
+export interface ModelCatalog {
+  current: { model: string; provider: string };
+  providers: ModelProvider[];
+}
+
+/** One button on an approval card (labels come from the gateway's own prompt). */
+export interface ApprovalAction {
+  label: string;
+  choice: string;
+  /** primary | danger | "" */
+  style: string;
+}
+
+/**
+ * A decision the PC is waiting for: dangerous command, destructive slash command, or a `clarify`
+ * question. Answer with `client.resolveApproval`.
+ */
+export interface ApprovalRequest {
+  id: string;
+  kind: 'exec' | 'slash' | 'clarify';
+  sessionKey: string;
+  /** Phone chat (`p_…`) or a route for a foreign session (`r_<sessionId>`). */
+  chatId: string;
+  title: string;
+  text: string;
+  command: string | null;
+  actions: ApprovalAction[];
+  createdAt: number;
+  expiresAt: number | null;
+}
+
+export interface SetModelResponse {
+  accepted: boolean;
+  model: string;
+  provider: string;
+  scope: string;
+  chatId: string;
 }
 
 export interface MessagesPage {
@@ -232,7 +319,30 @@ export interface WsLiveRemove {
   at: string;
 }
 
+export interface WsApprovalRequest {
+  type: 'approval.request';
+  id: string;
+  kind: 'exec' | 'slash' | 'clarify';
+  sessionKey: string;
+  chatId: string;
+  title: string;
+  text: string;
+  command: string | null;
+  actions: ApprovalAction[];
+  createdAt: number;
+  expiresAt: number | null;
+}
+export interface WsApprovalResolved {
+  type: 'approval.resolved';
+  id: string;
+  choice: string;
+  sessionKey: string;
+  chatId: string;
+}
+
 export type WsServerEvent =
+  | WsApprovalRequest
+  | WsApprovalResolved
   | WsLiveUpdate
   | WsLiveRemove
   | WsServerHello
