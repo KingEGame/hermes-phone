@@ -65,6 +65,12 @@ export function TasksScreen({ navigation }: ScreenProps<'Tasks'>) {
         setError(null);
       } catch (err) {
         if (!ticket.isCurrent() || wasCancelled(err)) return;
+        // The board we picked is gone (removed or renamed on the PC): fall back to whatever board
+        // the PC calls active instead of leaving the tab stuck on a slug that can never load.
+        if (wanted && isBridgeError(err) && err.code === 'KANBAN_BOARD_NOT_FOUND') {
+          setPicked(null);
+          return;
+        }
         setError(describeError(err, bridge.pairing.pcName));
       } finally {
         if (ticket.isCurrent()) {

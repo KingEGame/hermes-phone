@@ -349,6 +349,11 @@ describe('errors & pairing payload', () => {
     assert.match(describeError(new BridgeError(400, 'PAIR_CODE_INVALID', 'x')), /127\.0\.0\.1:8097\/pair/);
     assert.match(describeError(new BridgeError(409, 'SESSION_BUSY', 'x'), 'pc'), /still working.*pc/);
   });
+  it('a board that vanished or broke on the PC says so, not "not a bridge"', () => {
+    assert.match(describeError(new BridgeError(404, 'KANBAN_BOARD_NOT_FOUND', 'x'), 'pc'), /gone from pc/);
+    assert.match(describeError(new BridgeError(404, 'KANBAN_TASK_NOT_FOUND', 'x')), /no longer exists/);
+    assert.match(describeError(new BridgeError(503, 'KANBAN_BOARD_UNREADABLE', 'x'), 'pc'), /could not read/);
+  });
   it('parses QR deep links and bare codes', () => {
     assert.deepEqual(
       parsePairPayload('hermes-phone://pair?hubUrl=http%3A%2F%2F100.1.2.3%3A8097&code=12345678&pairId=ab&name=pc'),
