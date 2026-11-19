@@ -20,7 +20,19 @@ import {
   upsertSession,
   type MirrorState,
 } from './mirror';
-import { clearPairingToken, loadPairing, savePairing, type Pairing } from './pairing';
+import {
+  forgetHub,
+  hubKeyFor,
+  loadHub,
+  loadHubState,
+  persistAddresses,
+  renameHub as renameStoredHub,
+  saveHub,
+  setActiveHub,
+  type HubRecord,
+  type Pairing,
+} from './pairing';
+import { defaultBaseUrl, deviceKV } from './pairing.device';
 import { BridgeSocket, type SocketState } from './socket';
 import { pickBridgeWebSocket } from './nativeSocket';
 import type { Attachment, Health, PairCompleteResponse, Session } from './types';
@@ -37,7 +49,12 @@ export interface SendTarget {
 
 interface BridgeApi {
   ready: boolean;
+  /** The hub in use (its addresses, token, device id). */
   pairing: Pairing;
+  /** Every PC this phone is paired with, newest first. */
+  hubs: HubRecord[];
+  /** Storage key of the hub in use (null when nothing is paired). */
+  activeHubKey: string | null;
   /** Address in use right now (picked from pairing.addresses: LAN when home, Tailscale outside). */
   activeUrl: string;
   activeKind: AddressKind | null;
@@ -48,7 +65,14 @@ interface BridgeApi {
   hasMoreSessions: boolean;
   client: BridgeClient;
   completePairing: (baseUrl: string, res: PairCompleteResponse) => Promise<void>;
-  unpair: () => Promise<void>;
+  /** Switch the whole app (socket, lists, background service) to another paired PC. */
+  switchHub: (key: string) => Promise<void>;
+  /** Label this PC in the switcher; empty clears it back to the PC's own name. */
+  renameHub: (key: string, name: string | null) => Promise<void>;
+  /** Revoke and forget one PC. Resolves true when another hub is still paired. */
+  removeHub: (key: string) => Promise<boolean>;
+  /** Disconnect the hub in use. Resolves true when another hub is still paired. */
+  unpair: () => Promise<boolean>;
   refreshSessions: () => Promise<void>;
   /** Re-read the cards waiting for a tap (`GET /v1/pending`). */
   refreshApprovals: () => Promise<void>;
@@ -78,10 +102,18 @@ interface BridgeApi {
 
 const Ctx = createContext<BridgeApi | null>(null);
 const PAGE = 50;
-const emptyPairing: Pairing = { baseUrl: '', addresses: [], token: null, deviceId: null, pcName: null, hubId: null };
 const PROBE_TIMEOUT_MS = 2500;
 const BG_KEY = 'bg_notify';
 const VOICE_KEY = 'voice_replies';
+
+const blankPairing = (): Pairing => ({
+  baseUrl: defaultBaseUrl(),
+  addresses: [],
+  token: null,
+  deviceId: null,
+  pcName: null,
+  hubId: null,
+});
 
 async function ensureNotificationPermission(): Promise<boolean> {
   if (Platform.OS !== 'android' || (Platform.Version as number) < 33) return true;
@@ -92,7 +124,9 @@ async function ensureNotificationPermission(): Promise<boolean> {
 
 export function BridgeProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
-  const [pairing, setPairing] = useState<Pairing>(emptyPairing);
+  const [pairing, setPairing] = useState<Pairing>(blankPairing);
+  const [hubs, setHubs] = useState<HubRecord[]>([]);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [socketState, setSocketState] = useState<SocketState>('idle');
   const [revoked, setRevoked] = useState(false);
   const [health, setHealth] = useState<Health | null>(null);
@@ -106,6 +140,8 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   const mirrorRef = useRef<MirrorState>(emptyMirror);
   const openSessions = useRef(new Set<string>());
   const socketRef = useRef<BridgeSocket | null>(null);
+  const hubsRef = useRef<HubRecord[]>([]);
+  const activeKeyRef = useRef<string | null>(null);
 
   const update = useCallback((fn: (s: MirrorState) => MirrorState) => {
     setMirror((prev) => {
@@ -115,29 +151,70 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const applyHubs = useCallback((next: HubRecord[]) => {
+    hubsRef.current = next;
+    setHubs(next);
+  }, []);
+
+  const applyActiveKey = useCallback((next: string | null) => {
+    activeKeyRef.current = next;
+    setActiveKey(next);
+  }, []);
+
   const baseUrl = activeUrl || pairing.baseUrl;
   const client = useMemo(() => new BridgeClient({ baseUrl, token: pairing.token }), [baseUrl, pairing.token]);
   const pairingRef = useRef(pairing);
   pairingRef.current = pairing;
 
+  /**
+   * Bring the app onto one hub: its pairing drives the client/socket, and everything that belonged to
+   * the previous PC (mirror, session cursor, health, cards) is dropped — two PCs never share history.
+   */
+  const adopt = useCallback(
+    async (record: HubRecord | null) => {
+      const p = record ? await loadHub(deviceKV, record) : null;
+      mirrorRef.current = emptyMirror;
+      setMirror(emptyMirror);
+      openSessions.current.clear();
+      setNextBefore(null);
+      setHealth(null);
+      setLastError(null);
+      setRevoked(false);
+      applyActiveKey(record?.key ?? null);
+      const next = p ?? blankPairing();
+      pairingRef.current = next;
+      setPairing(next);
+      setActiveUrl(p ? p.addresses[0] ?? p.baseUrl : '');
+    },
+    [applyActiveKey],
+  );
+
   useEffect(() => {
-    void loadPairing().then((p) => {
-      setPairing(p);
-      setActiveUrl(p.addresses[0] ?? p.baseUrl);
+    void (async () => {
+      const state = await loadHubState(deviceKV);
+      applyHubs(state.hubs);
+      const record = state.hubs.find((h) => h.key === state.active) ?? state.hubs[0] ?? null;
+      const p = record ? await loadHub(deviceKV, record) : null;
+      applyActiveKey(record?.key ?? null);
+      const next = p ?? blankPairing();
+      pairingRef.current = next;
+      setPairing(next);
+      setActiveUrl(p ? p.addresses[0] ?? p.baseUrl : '');
       setReady(true);
-    });
-  }, []);
+    })();
+  }, [applyHubs, applyActiveKey]);
 
   /** Remember new addresses the PC reports (e.g. a new Wi-Fi IP) so roaming keeps working. */
   const learnAddresses = useCallback(async (more: string[] | undefined) => {
     const p = pairingRef.current;
-    if (!p.token || !more?.length) return;
+    const key = activeKeyRef.current;
+    if (!p.token || !key || !more?.length) return;
     const merged = mergeAddresses(p.addresses, more);
     if (merged.join() === p.addresses.join()) return;
     const next = { ...p, addresses: merged };
     pairingRef.current = next;
     setPairing(next);
-    await savePairing(next);
+    await persistAddresses(deviceKV, key, merged);
   }, []);
 
   const reresolve = useCallback(async (): Promise<string | null> => {
@@ -371,36 +448,78 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     return () => sub.remove();
   }, [reresolve]);
 
-  const completePairing = useCallback(async (pairedUrl: string, res: PairCompleteResponse) => {
-    const p: Pairing = {
-      baseUrl: pairedUrl,
-      addresses: mergeAddresses(res.hub.addresses, [pairedUrl]),
-      token: res.deviceToken,
-      deviceId: res.deviceId,
-      pcName: res.hub.displayName,
-      hubId: res.hub.hubId,
-    };
-    await savePairing(p);
-    mirrorRef.current = emptyMirror;
-    setMirror(emptyMirror);
-    setRevoked(false);
-    setLastError(null);
-    pairingRef.current = p;
-    setActiveUrl(pairedUrl); // proven reachable right now
-    setPairing(p);
-  }, []);
+  const completePairing = useCallback(
+    async (pairedUrl: string, res: PairCompleteResponse) => {
+      const p: Pairing = {
+        baseUrl: pairedUrl,
+        addresses: mergeAddresses(res.hub.addresses, [pairedUrl]),
+        token: res.deviceToken,
+        deviceId: res.deviceId,
+        pcName: res.hub.displayName,
+        hubId: res.hub.hubId,
+      };
+      const state = await saveHub(deviceKV, p, true);
+      applyHubs(state.hubs);
+      const record = state.hubs.find((h) => h.key === hubKeyFor(p)) ?? null;
+      await adopt(record);
+      setActiveUrl(pairedUrl); // proven reachable right now
+    },
+    [applyHubs, adopt],
+  );
 
-  const unpair = useCallback(async () => {
-    // Best effort: revoke on the PC so a copied token is useless; offline PCs keep it until re-pair.
-    await client.revokeSelf().catch(() => undefined);
-    HermesBackground.stop();
-    await clearPairingToken();
-    socketRef.current?.stop();
-    mirrorRef.current = emptyMirror;
-    setMirror(emptyMirror);
-    setHealth(null);
-    setPairing((p) => ({ ...p, token: null, deviceId: null }));
-  }, [client]);
+  const switchHub = useCallback(
+    async (key: string) => {
+      if (key === activeKeyRef.current) return;
+      const record = hubsRef.current.find((h) => h.key === key);
+      if (!record) return;
+      // A half-written entry (token gone) must not become the active PC.
+      if (!(await loadHub(deviceKV, record))?.token) return;
+      const state = await setActiveHub(deviceKV, { hubs: hubsRef.current, active: activeKeyRef.current }, key);
+      applyHubs(state.hubs);
+      await adopt(record);
+    },
+    [applyHubs, adopt],
+  );
+
+  const renameHub = useCallback(
+    async (key: string, name: string | null) => {
+      const state = await renameStoredHub(deviceKV, { hubs: hubsRef.current, active: activeKeyRef.current }, key, name);
+      applyHubs(state.hubs);
+      if (key === activeKeyRef.current) {
+        const next = { ...pairingRef.current, pcName: name?.trim() || null };
+        pairingRef.current = next;
+        setPairing(next);
+      }
+    },
+    [applyHubs],
+  );
+
+  const removeHub = useCallback(
+    async (key: string): Promise<boolean> => {
+      const record = hubsRef.current.find((h) => h.key === key);
+      const p = record ? await loadHub(deviceKV, record) : null;
+      // Best effort: revoke on that PC so a copied token is useless; offline PCs keep it until re-pair.
+      if (p?.token) {
+        const c = new BridgeClient({ baseUrl: p.addresses[0] ?? p.baseUrl, token: p.token });
+        await c.revokeSelf().catch(() => undefined);
+      }
+      const state = await forgetHub(deviceKV, { hubs: hubsRef.current, active: activeKeyRef.current }, key);
+      applyHubs(state.hubs);
+      if (key === activeKeyRef.current) {
+        const next = state.hubs.find((h) => h.key === state.active) ?? null;
+        await adopt(next);
+        if (!next) HermesBackground.stop();
+      }
+      return state.hubs.length > 0;
+    },
+    [applyHubs, adopt],
+  );
+
+  const unpair = useCallback(async (): Promise<boolean> => {
+    const key = activeKeyRef.current;
+    if (!key) return false;
+    return removeHub(key);
+  }, [removeHub]);
 
   const newChat = useCallback(async (project?: string) => (await client.newChat(project)).chatId, [client]);
 
@@ -496,6 +615,8 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   const value: BridgeApi = {
     ready,
     pairing,
+    hubs,
+    activeHubKey: activeKey,
     activeUrl: baseUrl,
     activeKind: baseUrl ? addressKind(baseUrl) : null,
     connection,
@@ -505,6 +626,9 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     hasMoreSessions: nextBefore != null,
     client,
     completePairing,
+    switchHub,
+    renameHub,
+    removeHub,
     unpair,
     refreshSessions,
     refreshApprovals,

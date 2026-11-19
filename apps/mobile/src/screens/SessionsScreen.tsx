@@ -1,11 +1,12 @@
 import React, { useLayoutEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { FolderOpen, Plus, Search as SearchIcon, Settings, Smartphone } from 'lucide-react-native';
+import { ChevronDown, FolderOpen, Plus, Search as SearchIcon, Settings, Smartphone } from 'lucide-react-native';
 import { useBridge, type Connection } from '../bridge/BridgeProvider';
 import { oneLine, relativeTime, sessionTitle, sourceLabel } from '../bridge/format';
 import type { Session } from '../bridge/types';
 import type { ScreenProps } from '../navigation/types';
+import { HubSwitcher } from '../components/HubSwitcher';
 import { colors, radii, spacing, type, weight } from '../theme';
 
 type Filter = 'all' | 'phone' | 'working';
@@ -23,18 +24,31 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
   const [filter, setFilter] = useState<Filter>('all');
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [hubsOpen, setHubsOpen] = useState(false);
   const conn = CONN[bridge.connection];
 
   useLayoutEffect(() => {
     navigation.setOptions({
       headerTitle: () => (
-        <View>
-          <Text style={styles.hTitle}>{bridge.pairing.pcName ?? 'Hermes'}</Text>
-          <View style={styles.hSub}>
-            <View style={[styles.dot, { backgroundColor: conn.color }]} />
-            <Text style={styles.hSubText}>{conn.label}</Text>
+        <Pressable
+          onPress={() => setHubsOpen(true)}
+          style={styles.hTitleBtn}
+          hitSlop={8}
+          accessibilityLabel="Switch computer"
+          testID="hub-switcher"
+        >
+          <View>
+            <Text style={styles.hTitle}>{bridge.pairing.pcName ?? 'Hermes'}</Text>
+            <View style={styles.hSub}>
+              <View style={[styles.dot, { backgroundColor: conn.color }]} />
+              <Text style={styles.hSubText}>{conn.label}</Text>
+              {bridge.hubs.length > 1 ? (
+                <Text style={styles.hSubText}>· {bridge.hubs.length} PCs</Text>
+              ) : null}
+            </View>
           </View>
-        </View>
+          <ChevronDown size={16} color={colors.muted} />
+        </Pressable>
       ),
       headerRight: () => (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -50,7 +64,7 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
         </View>
       ),
     });
-  }, [navigation, bridge.pairing.pcName, conn.label, conn.color]);
+  }, [navigation, bridge.pairing.pcName, bridge.hubs.length, conn.label, conn.color]);
 
   const items = useMemo(() => {
     const all = bridge.mirror.sessions;
@@ -152,6 +166,25 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
         <Plus size={20} color={colors.onDark} />
         <Text style={styles.fabText}>New chat</Text>
       </Pressable>
+
+      <HubSwitcher
+        visible={hubsOpen}
+        hubs={bridge.hubs}
+        activeKey={bridge.activeHubKey}
+        onPick={(key) => {
+          setHubsOpen(false);
+          void bridge.switchHub(key).catch(() => undefined);
+        }}
+        onPair={() => {
+          setHubsOpen(false);
+          navigation.navigate('Pair');
+        }}
+        onManage={() => {
+          setHubsOpen(false);
+          navigation.navigate('Settings');
+        }}
+        onClose={() => setHubsOpen(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -195,6 +228,7 @@ export function SessionRow({ s, onPress, hideProject }: { s: Session; onPress: (
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
+  hTitleBtn: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   hTitle: { fontSize: type.body, fontWeight: weight.semibold, color: colors.text },
   hSub: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   hSubText: { fontSize: type.meta, color: colors.muted },

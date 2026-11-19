@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { SecurityCard } from '../components/SecurityCard';
+import { HubSwitcher, hubName } from '../components/HubSwitcher';
 import { appVersion, useBridge } from '../bridge/BridgeProvider';
+import type { HubRecord } from '../bridge/pairing';
 import type { ScreenProps } from '../navigation/types';
 import { colors, radii, spacing, type, weight } from '../theme';
 
@@ -14,6 +16,9 @@ function uptime(sec: number): string {
 export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
   const bridge = useBridge();
   const [checking, setChecking] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [renaming, setRenaming] = useState<HubRecord | null>(null);
+  const [renameText, setRenameText] = useState('');
   const h = bridge.health;
 
   const check = async () => {
@@ -27,6 +32,27 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const confirmRemove = (hub: HubRecord) => {
+    const active = hub.key === bridge.activeHubKey;
+    Alert.alert(
+      `Disconnect ${hubName(hub)}?`,
+      active
+        ? 'Its token is revoked on that PC and this phone forgets it. Other paired PCs stay.'
+        : 'Its token is revoked on that PC and this phone forgets it.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Disconnect',
+          style: 'destructive',
+          onPress: async () => {
+            const more = await bridge.removeHub(hub.key).catch(() => true);
+            if (!more) navigation.reset({ index: 0, routes: [{ name: 'Pair' }] });
+          },
+        },
+      ],
+    );
+  };
+
   const unpair = () =>
     Alert.alert('Disconnect this phone?', 'You will need a new code from the PC to connect again.', [
       { text: 'Cancel', style: 'cancel' },
@@ -34,15 +60,67 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
         text: 'Disconnect',
         style: 'destructive',
         onPress: async () => {
-          await bridge.unpair();
-          navigation.reset({ index: 0, routes: [{ name: 'Pair' }] });
+          const more = await bridge.unpair().catch(() => false);
+          navigation.reset({ index: 0, routes: [{ name: more ? 'Sessions' : 'Pair' }] });
         },
       },
     ]);
 
+  const startRename = (hub: HubRecord) => {
+    setRenameText(hub.pcName ?? '');
+    setRenaming(hub);
+  };
+
+  const commitRename = async () => {
+    const hub = renaming;
+    if (!hub) return;
+    setRenaming(null);
+    await bridge.renameHub(hub.key, renameText).catch(() => undefined);
+  };
+
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.body}>
-      <Text style={styles.section}>Computer</Text>
+      <Text style={styles.section}>Computers</Text>
+      <View style={styles.card}>
+        {bridge.hubs.map((hub) => {
+          const active = hub.key === bridge.activeHubKey;
+          return (
+            <View key={hub.key} style={styles.hubRow}>
+              <Pressable
+                style={styles.hubMain}
+                onPress={() => void bridge.switchHub(hub.key).catch(() => undefined)}
+                testID={`hub-pick-${hub.key}`}
+              >
+                <View style={styles.hubTitleRow}>
+                  <Text style={[styles.hubName, active && { color: colors.accent }]} numberOfLines={1}>
+                    {hubName(hub)}
+                  </Text>
+                  {active ? <Text style={styles.hubBadge}>in use</Text> : null}
+                </View>
+                <Text style={styles.hubUrl} numberOfLines={1}>
+                  {hub.baseUrl}
+                </Text>
+              </Pressable>
+              <Pressable onPress={() => startRename(hub)} hitSlop={8} testID={`hub-rename-${hub.key}`}>
+                <Text style={styles.smallAction}>Rename</Text>
+              </Pressable>
+              <Pressable onPress={() => confirmRemove(hub)} hitSlop={8} testID={`hub-disconnect-${hub.key}`}>
+                <Text style={[styles.smallAction, { color: colors.danger }]}>Disconnect</Text>
+              </Pressable>
+            </View>
+          );
+        })}
+        {bridge.hubs.length === 0 ? <Text style={styles.note}>No PC paired yet.</Text> : null}
+        <Pressable style={styles.button} onPress={() => navigation.navigate('Pair')} testID="pair-another">
+          <Text style={styles.buttonText}>Pair another PC</Text>
+        </Pressable>
+        <Text style={styles.note}>
+          Chats, the live socket and background notifications all follow the PC in use. Switching never moves
+          history: it stays on each PC.
+        </Text>
+      </View>
+
+      <Text style={styles.section}>In use</Text>
       <View style={styles.card}>
         <Row label="Name" value={bridge.pairing.pcName ?? '—'} />
         <Row
@@ -121,7 +199,7 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
         </View>
         <Text style={styles.note}>
           {bridge.backgroundAvailable
-            ? 'Keeps a quiet connection to the PC while the app is closed and notifies you when a chat from this phone gets an answer. Android shows a silent "connected" notification while it runs.'
+            ? 'Keeps a quiet connection to the PC in use while the app is closed and notifies you when a chat from this phone gets an answer. Android shows a silent "connected" notification while it runs.'
             : 'Not available in this build.'}
         </Text>
       </View>
@@ -133,13 +211,59 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
       <View style={styles.card}>
         <Row label="App version" value={appVersion()} />
         <Row label="Device id" value={bridge.pairing.deviceId ?? '—'} mono />
-        <Pressable style={[styles.button, styles.danger]} onPress={unpair} testID="unpair">
+        <Pressable style={[styles.button, styles.danger]} onPress={unpair} testID="unpair" disabled={!bridge.activeHubKey}>
           <Text style={[styles.buttonText, { color: colors.danger }]}>Disconnect from this PC</Text>
         </Pressable>
-        <Pressable style={styles.button} onPress={() => navigation.navigate('Pair')}>
-          <Text style={styles.buttonText}>Pair with another PC</Text>
+        <Pressable style={styles.button} onPress={() => setSwitcherOpen(true)} testID="open-hub-switcher">
+          <Text style={styles.buttonText}>Switch computer</Text>
         </Pressable>
       </View>
+
+      <HubSwitcher
+        visible={switcherOpen}
+        hubs={bridge.hubs}
+        activeKey={bridge.activeHubKey}
+        onPick={(key) => {
+          setSwitcherOpen(false);
+          void bridge.switchHub(key).catch(() => undefined);
+        }}
+        onPair={() => {
+          setSwitcherOpen(false);
+          navigation.navigate('Pair');
+        }}
+        onManage={() => setSwitcherOpen(false)}
+        onClose={() => setSwitcherOpen(false)}
+      />
+
+      <Modal visible={renaming != null} transparent animationType="fade" onRequestClose={() => setRenaming(null)}>
+        <View style={styles.renameBackdrop}>
+          <View style={styles.renameCard}>
+            <Text style={styles.renameTitle}>Name this computer</Text>
+            <Text style={styles.note}>Shown in the Sessions header and the switcher. Leave empty for the PC's own name.</Text>
+            <TextInput
+              style={styles.renameInput}
+              value={renameText}
+              onChangeText={setRenameText}
+              placeholder={renaming ? hubName(renaming) : 'PC'}
+              placeholderTextColor={colors.muted}
+              autoFocus
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="done"
+              onSubmitEditing={() => void commitRename()}
+              testID="hub-rename-input"
+            />
+            <View style={styles.renameActions}>
+              <Pressable style={styles.renameBtn} onPress={() => setRenaming(null)}>
+                <Text style={[styles.buttonText, { color: colors.muted }]}>Cancel</Text>
+              </Pressable>
+              <Pressable style={styles.renameBtn} onPress={() => void commitRename()} testID="hub-rename-save">
+                <Text style={styles.buttonText}>Save</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -182,4 +306,39 @@ const styles = StyleSheet.create({
   },
   danger: { borderColor: colors.dangerSoft },
   buttonText: { fontSize: type.body, color: colors.accent, fontWeight: weight.semibold },
+  hubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  hubMain: { flex: 1 },
+  hubTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  hubName: { flexShrink: 1, fontSize: type.body, color: colors.text, fontWeight: weight.semibold },
+  hubBadge: {
+    fontSize: 11,
+    color: colors.accent,
+    backgroundColor: colors.accentSoft,
+    borderRadius: radii.pill,
+    paddingHorizontal: 8,
+    paddingVertical: 1,
+    overflow: 'hidden',
+  },
+  hubUrl: { fontSize: 12, color: colors.muted },
+  smallAction: { fontSize: type.meta, color: colors.accent, fontWeight: weight.semibold },
+  renameBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.32)', justifyContent: 'center', padding: spacing.lg },
+  renameCard: { backgroundColor: colors.surface, borderRadius: radii.md, padding: spacing.md, gap: spacing.sm },
+  renameTitle: { fontSize: type.sub, fontWeight: weight.semibold, color: colors.text },
+  renameInput: {
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    fontSize: type.body,
+    color: colors.text,
+  },
+  renameActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm },
+  renameBtn: { minHeight: 40, minWidth: 88, alignItems: 'center', justifyContent: 'center' },
 });

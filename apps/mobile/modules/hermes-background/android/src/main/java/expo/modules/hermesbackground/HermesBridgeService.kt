@@ -84,6 +84,8 @@ class HermesBridgeService : Service() {
     if (changed || ws == null) {
       urlIndex = 0
       failures = 0
+      // A different PC (or its token/addresses): notification bookkeeping of the old hub is meaningless.
+      if (changed) notified.clear()
       connect()
     }
     return START_STICKY
