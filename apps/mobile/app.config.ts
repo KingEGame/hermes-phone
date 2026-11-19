@@ -61,6 +61,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       './plugins/with-tls-trust',
       // T16: no app data should be backed up to the cloud.
       './plugins/with-no-backup',
+      // «Поделиться в Hermes»: ACTION_SEND (text/plain, image/*) on MainActivity.
+      './plugins/with-share-target',
       // T11: audio recording
       ['expo-audio', { enableBackgroundRecording: true, recordAudioAndroid: true }],
       'expo-sqlite',

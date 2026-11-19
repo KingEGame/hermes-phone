@@ -1,0 +1,8 @@
+{
+  "name": "hermes-share",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Android share-sheet intake: turns an ACTION_SEND intent into a payload the JS Share screen can send to the PC.",
+  "main": "index.ts",
+  "types": "index.ts"
+}

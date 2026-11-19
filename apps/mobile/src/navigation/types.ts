@@ -13,6 +13,8 @@ export type RootStackParamList = {
   Project: { slug: string; name?: string };
   /** Existing session (`sessionId`) or a phone chat that may not have a session yet (`chatId`). */
   Chat: { sessionId?: string; chatId?: string; title?: string; project?: string; dictate?: boolean };
+  /** «Поделиться в Hermes»: text/photo shared from another app → pick a chat or project. */
+  Share: { shareId?: string } | undefined;
   Settings: undefined;
   /** «Автоматизация»: the PC's scheduled jobs (`GET /v1/cron` + pause/resume/run). */
   Cron: undefined;

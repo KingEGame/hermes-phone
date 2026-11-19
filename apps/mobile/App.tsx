@@ -1,6 +1,6 @@
 import React from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
-import { DefaultTheme, NavigationContainer, type LinkingOptions } from '@react-navigation/native';
+import { DefaultTheme, NavigationContainer, createNavigationContainerRef, type LinkingOptions } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -18,11 +18,14 @@ import { RecordConversationScreen } from './src/screens/RecordConversationScreen
 import { SearchScreen } from './src/screens/SearchScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { ShareScreen } from './src/screens/ShareScreen';
 import { TaskDetailScreen } from './src/screens/TaskDetailScreen';
 import { TasksScreen } from './src/screens/TasksScreen';
+import { useShareIntake } from './src/share/useShareIntake';
 import { colors } from './src/theme';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
+const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
 /** `hermes-phone://pair?hubUrl=…&code=…`, `hermes-phone://session/<id>`, `hermes-phone://sessions`, `hermes-phone://projects`, `hermes-phone://project/<slug>`. */
 const linking: LinkingOptions<RootStackParamList> = {
@@ -58,6 +61,8 @@ const navTheme = {
 
 function Root() {
   const bridge = useBridge();
+  // Shares from other apps open the same «Поделиться в Hermes» screen (cold start or warm).
+  useShareIntake(navigationRef, bridge.ready);
   if (!bridge.ready) {
     return (
       <View style={styles.boot}>
@@ -66,7 +71,7 @@ function Root() {
     );
   }
   return (
-    <NavigationContainer theme={navTheme} linking={linking}>
+    <NavigationContainer ref={navigationRef} theme={navTheme} linking={linking}>
       <StatusBar style="dark" />
       <LockGate>
         <Stack.Navigator
@@ -85,6 +90,7 @@ function Root() {
           <Stack.Screen name="Projects" component={ProjectsScreen} options={{ title: 'Projects' }} />
           <Stack.Screen name="Project" component={ProjectScreen} options={{ title: 'Project' }} />
           <Stack.Screen name="Chat" component={ChatScreen} options={{ title: 'Chat' }} />
+          <Stack.Screen name="Share" component={ShareScreen} options={{ title: 'Поделиться' }} />
           <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
           <Stack.Screen name="Cron" component={CronScreen} options={{ title: 'Automation' }} />
           <Stack.Screen name="Tasks" component={TasksScreen} options={{ title: 'Tasks' }} />
