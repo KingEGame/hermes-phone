@@ -1,10 +1,14 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import type { QuickAction } from './quick';
 
 export type RootStackParamList = {
   /** Deep link / QR: `hermes-phone://pair?hubUrl=&code=&pairId=&name=` */
   Pair: { hubUrl?: string; code?: string; pairId?: string; name?: string } | undefined;
-  /** Dashboard — the app's start screen (status, «вас ждут», quick actions, last chats). */
-  Home: undefined;
+  /**
+   * Dashboard — the app's start screen (status, «вас ждут», quick actions, last chats).
+   * `quick`/`quickAt` carry a launcher shortcut (`hermes-phone://quick/…`): Home runs it once.
+   */
+  Home: { quick?: QuickAction; quickAt?: number } | undefined;
   /** «Все чаты»: every session on the PC. */
   Sessions: undefined;
   /** Search across every session on the PC (`GET /v1/search`). */

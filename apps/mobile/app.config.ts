@@ -63,6 +63,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       './plugins/with-no-backup',
       // «Поделиться в Hermes»: ACTION_SEND (text/plain, image/*) on MainActivity.
       './plugins/with-share-target',
+      // Launcher shortcuts: long-press the icon → new chat / dictate / last chat (shortcuts.xml).
+      './plugins/with-app-shortcuts',
       // T11: audio recording
       ['expo-audio', { enableBackgroundRecording: true, recordAudioAndroid: true }],
       'expo-sqlite',

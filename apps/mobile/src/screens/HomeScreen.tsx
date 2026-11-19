@@ -10,7 +10,7 @@
  * is for and offers the two things that actually help (retry, another PC). Nothing renders as an
  * empty placeholder.
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -60,7 +60,7 @@ const CARD_KIND: Record<ApprovalRequest['kind'], string> = {
   clarify: 'Вопрос от агента',
 };
 
-export function HomeScreen({ navigation }: ScreenProps<'Home'>) {
+export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
   const bridge = useBridge();
   const { mirror } = bridge;
   const conn = CONN[bridge.connection];
@@ -117,6 +117,27 @@ export function HomeScreen({ navigation }: ScreenProps<'Home'>) {
 
   const openCard = (card: ApprovalRequest) =>
     navigation.navigate('Chat', { ...cardTarget(mirror, card), title: card.title });
+
+  /**
+   * Launcher shortcuts (`hermes-phone://quick/…`, see `../navigation/quick.ts`): Home is where a
+   * shortcut becomes something — a chat is created on the PC, the newest chat is opened, or the
+   * offline card below explains why neither can happen. `quickAt` makes a second press of the same
+   * shortcut a fresh action rather than "params did not change".
+   */
+  const handledQuickAt = useRef(0);
+  useEffect(() => {
+    const quick = route.params?.quick;
+    const at = route.params?.quickAt ?? 0;
+    if (!quick || at <= handledQuickAt.current) return;
+    handledQuickAt.current = at;
+    if (quick === 'last-chat') {
+      const last = recentChats(mirror, 1, Date.now())[0];
+      if (last) navigation.navigate('Chat', { sessionId: last.id, title: sessionTitle(last) });
+      else navigation.navigate('Sessions');
+      return;
+    }
+    void startChat(quick === 'dictate');
+  }, [route.params?.quick, route.params?.quickAt, mirror, navigation, startChat]);
 
   return (
     <SafeAreaView style={styles.root} edges={['top', 'bottom']}>

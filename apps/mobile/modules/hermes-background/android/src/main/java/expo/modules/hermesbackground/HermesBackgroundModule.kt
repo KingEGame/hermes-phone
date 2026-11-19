@@ -45,6 +45,9 @@ class HermesBackgroundModule : Module() {
 
     Function("setForeground") { foreground: Boolean ->
       HermesBridgeService.appInForeground = foreground
+      // The user is in the app: every reply card was just read in the chat, so it is cleared here
+      // rather than staying in the shade as an unanswered duplicate with dead actions.
+      if (foreground) HermesBridgeService.dismissReplies(context)
     }
 
     Function("isRunning") {

@@ -4,4 +4,11 @@
   <string name="hermes_bg_waiting">Waiting for %1$s…</string>
   <string name="hermes_bg_channel_status">Connection status</string>
   <string name="hermes_bg_channel_replies">Hermes replies</string>
+  <!-- Actions on a reply notification -->
+  <string name="hermes_action_open">Открыть чат</string>
+  <string name="hermes_action_reply">Ответить</string>
+  <string name="hermes_action_reply_hint">Ответ…</string>
+  <string name="hermes_action_stop">Стоп</string>
+  <string name="hermes_not_sent_reply">Ответ не отправлен — ПК недоступен</string>
+  <string name="hermes_not_sent_stop">Не удалось остановить — ПК недоступен</string>
 </resources>

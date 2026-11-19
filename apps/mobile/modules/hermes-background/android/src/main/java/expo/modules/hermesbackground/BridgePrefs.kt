@@ -1,10 +1,16 @@
 package expo.modules.hermesbackground
 
 import android.content.Context
+import android.util.Log
+import org.json.JSONObject
 
 /** Service config in app-private storage (the service must reconnect after reboot without the JS side). */
 internal object BridgePrefs {
   private const val FILE = "hermes_background"
+  private const val TAG = "HermesBackground"
+  /** sessionId → last message id already shown as a notification. */
+  private const val NOTIFIED = "notified"
+  private const val NOTIFIED_MAX = 100
 
   data class Config(val urls: List<String>, val token: String, val pcName: String, val certFingerprint: String = "")
 
@@ -24,6 +30,32 @@ internal object BridgePrefs {
     if (urls.isEmpty() || token.isBlank()) return null
     return Config(urls, token, p.getString("pcName", null) ?: "PC",
       p.getString("certFingerprint", "") ?: "")
+  }
+
+  /**
+   * Which message was already announced per session, kept across service restarts: the socket
+   * replays `session.updated` after every reconnect (and after a reboot), and a phone that buzzes
+   * twice for one reply is worse than one that stays quiet.
+   */
+  fun loadNotified(ctx: Context): MutableMap<String, Long> {
+    val raw = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(NOTIFIED, null) ?: return HashMap()
+    val out = HashMap<String, Long>()
+    try {
+      val obj = JSONObject(raw)
+      for (key in obj.keys()) out[key] = obj.optLong(key, 0L)
+    } catch (e: Exception) {
+      Log.w(TAG, "notified prefs unreadable: ${e.message}")
+    }
+    return out
+  }
+
+  fun saveNotified(ctx: Context, notified: Map<String, Long>) {
+    // Message ids grow monotonically: keeping the newest NOTIFIED_MAX sessions is enough to
+    // recognise a replay without letting the file grow for every session the phone ever saw.
+    val newest = notified.entries.sortedByDescending { it.value }.take(NOTIFIED_MAX)
+    val obj = JSONObject()
+    for (e in newest) obj.put(e.key, e.value)
+    ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(NOTIFIED, obj.toString()).apply()
   }
 
   fun clear(ctx: Context) {

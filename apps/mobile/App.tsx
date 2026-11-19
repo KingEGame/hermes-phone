@@ -22,6 +22,7 @@ import { ShareScreen } from './src/screens/ShareScreen';
 import { TaskDetailScreen } from './src/screens/TaskDetailScreen';
 import { TasksScreen } from './src/screens/TasksScreen';
 import { useShareIntake } from './src/share/useShareIntake';
+import { useQuickIntake } from './src/navigation/useQuickIntake';
 import { colors } from './src/theme';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -63,6 +64,8 @@ function Root() {
   const bridge = useBridge();
   // Shares from other apps open the same «Поделиться в Hermes» screen (cold start or warm).
   useShareIntake(navigationRef, bridge.ready);
+  // Launcher shortcuts (`hermes-phone://quick/…`) land on Home, which runs them.
+  useQuickIntake(navigationRef, bridge.ready);
   if (!bridge.ready) {
     return (
       <View style={styles.boot}>

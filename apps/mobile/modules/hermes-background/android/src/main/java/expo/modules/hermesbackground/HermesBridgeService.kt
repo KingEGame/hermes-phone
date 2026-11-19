@@ -18,6 +18,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -50,6 +51,62 @@ class HermesBridgeService : Service() {
     fun stop(ctx: Context) {
       ctx.stopService(Intent(ctx, HermesBridgeService::class.java))
     }
+
+    /** Notification id for a session's reply card (stable: a newer reply replaces the older one). */
+    fun replyId(sessionId: String): Int = sessionId.hashCode()
+
+    /**
+     * The app is on screen: every reply card has been read in the chat itself, so they are
+     * dismissed here instead of piling up in the shade as unanswered duplicates.
+     */
+    fun dismissReplies(ctx: Context) {
+      try {
+        val nm = NotificationManagerCompat.from(ctx)
+        for (active in nm.activeNotifications) {
+          if (active.id == ONGOING_ID) continue
+          val channel = if (Build.VERSION.SDK_INT >= 26) active.notification.channelId else null
+          if (channel == null || channel == CH_REPLY) nm.cancel(active.id)
+        }
+      } catch (e: Exception) {
+        Log.w(TAG, "dismiss replies: ${e.message}")
+      }
+    }
+
+    /**
+     * A tap on «Стоп»/«Ответить» that never reached the PC: the card is gone (the user consumed its
+     * action), so the failure needs its own short note — otherwise the answer would vanish silently.
+     */
+    fun notifyUndelivered(ctx: Context, sessionId: String, text: String) {
+      if (Build.VERSION.SDK_INT >= 33 &&
+        ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) !=
+        android.content.pm.PackageManager.PERMISSION_GRANTED) return
+      val pc = BridgePrefs.load(ctx)?.pcName ?: "Hermes"
+      val message = if (text.trim() == "/stop") ctx.getString(R.string.hermes_not_sent_stop)
+      else ctx.getString(R.string.hermes_not_sent_reply)
+      val n = NotificationCompat.Builder(ctx, CH_REPLY)
+        .setSmallIcon(R.drawable.ic_hermes_notification)
+        .setContentTitle(pc)
+        .setContentText(message)
+        .setCategory(NotificationCompat.CATEGORY_ERROR)
+        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .setAutoCancel(true)
+        .setContentIntent(openChatIntent(ctx, sessionId))
+        .build()
+      try {
+        NotificationManagerCompat.from(ctx).notify(replyId(sessionId), n)
+      } catch (e: SecurityException) {
+        Log.w(TAG, "notify undelivered: ${e.message}")
+      }
+    }
+
+    /** «Открыть чат» / tapping the card: the same deep link the app already understands. */
+    fun openChatIntent(ctx: Context, sessionId: String): PendingIntent {
+      val open = Intent(Intent.ACTION_VIEW, Uri.parse("hermes-phone://session/" + Uri.encode(sessionId)))
+        .setPackage(ctx.packageName)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      return PendingIntent.getActivity(ctx, replyId(sessionId), open,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
   }
 
   private val main = Handler(Looper.getMainLooper())
@@ -68,6 +125,9 @@ class HermesBridgeService : Service() {
   override fun onCreate() {
     super.onCreate()
     running = true
+    // Restored bookkeeping: after a restart the socket replays the latest session.updated, and a
+    // reply that was already announced must not buzz again.
+    notified.putAll(BridgePrefs.loadNotified(this))
     createChannels()
     goForeground(getString(R.string.hermes_bg_connecting))
     registerNetwork()
@@ -85,7 +145,10 @@ class HermesBridgeService : Service() {
       urlIndex = 0
       failures = 0
       // A different PC (or its token/addresses): notification bookkeeping of the old hub is meaningless.
-      if (changed) notified.clear()
+      if (changed) {
+        notified.clear()
+        BridgePrefs.saveNotified(this, notified)
+      }
       connect()
     }
     return START_STICKY
@@ -230,6 +293,7 @@ class HermesBridgeService : Service() {
     val mid = msg.optLong("id", 0)
     if (notified[sid] == mid) return
     notified[sid] = mid
+    BridgePrefs.saveNotified(this, notified)
     if (appInForeground) return
     val title = ev.optString("title").takeIf { it.isNotBlank() && it != "null" } ?: (config?.pcName ?: "Hermes")
     notifyReply(sid, title, content)
@@ -239,11 +303,8 @@ class HermesBridgeService : Service() {
     if (Build.VERSION.SDK_INT >= 33 &&
       ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) !=
       android.content.pm.PackageManager.PERMISSION_GRANTED) return
-    val open = Intent(Intent.ACTION_VIEW, Uri.parse("hermes-phone://session/" + Uri.encode(sessionId)))
-      .setPackage(packageName)
-      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-    val pi = PendingIntent.getActivity(this, sessionId.hashCode(), open,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    val id = replyId(sessionId)
+    val open = openChatIntent(this, sessionId)
     val plain = content.replace(Regex("[*_`#>]+"), "").trim()
     val n = NotificationCompat.Builder(this, CH_REPLY)
       .setSmallIcon(R.drawable.ic_hermes_notification)
@@ -253,13 +314,35 @@ class HermesBridgeService : Service() {
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)
-      .setContentIntent(pi)
+      .setContentIntent(open)
+      // One card per session: a newer reply replaces the older one instead of stacking in the
+      // shade, but still alerts — it is a new message.
+      .setOnlyAlertOnce(false)
+      // Open the chat · answer without leaving the shade · stop the turn from here.
+      .addAction(NotificationCompat.Action(R.drawable.ic_hermes_notification,
+        getString(R.string.hermes_action_open), open))
+      .addAction(replyAction(sessionId, id))
+      .addAction(NotificationCompat.Action(R.drawable.ic_hermes_stop,
+        getString(R.string.hermes_action_stop),
+        NotificationActionReceiver.pendingStop(this, sessionId, id)))
       .build()
     try {
-      NotificationManagerCompat.from(this).notify(sessionId.hashCode(), n)
+      NotificationManagerCompat.from(this).notify(id, n)
     } catch (e: SecurityException) {
       Log.w(TAG, "notify: ${e.message}")
     }
+  }
+
+  /** Inline text reply (RemoteInput) — the answer is posted as the next message in that session. */
+  private fun replyAction(sessionId: String, notificationId: Int): NotificationCompat.Action {
+    val input = RemoteInput.Builder(NotificationActionReceiver.REPLY_KEY)
+      .setLabel(getString(R.string.hermes_action_reply_hint))
+      .build()
+    return NotificationCompat.Action.Builder(
+      R.drawable.ic_hermes_reply,
+      getString(R.string.hermes_action_reply),
+      NotificationActionReceiver.pendingReply(this, sessionId, notificationId),
+    ).addRemoteInput(input).setAllowGeneratedReplies(true).build()
   }
 
   // notifications ----------------------------------------------------------------------------------
