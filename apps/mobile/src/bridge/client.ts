@@ -285,8 +285,17 @@ export class BridgeClient {
     return this.request('GET', `/v1/models${s ? `?${s}` : ''}`);
   }
 
-  /** Switch THIS chat's model — the gateway runs its own `/model … --session` (guards, override, DB). */
-  setModel(body: { sessionId?: string; chatId?: string; model: string; provider?: string }): Promise<SetModelResponse> {
+  /**
+   * Switch THIS chat's model — the gateway runs its own `/model … --session` (guards, override, DB).
+   * `reasoning` rides along as `--reasoning <level>` on the same command; the gateway clamps it.
+   */
+  setModel(body: {
+    sessionId?: string;
+    chatId?: string;
+    model: string;
+    provider?: string;
+    reasoning?: string;
+  }): Promise<SetModelResponse> {
     return this.request('POST', '/v1/model', body);
   }
 

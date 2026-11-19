@@ -251,6 +251,38 @@ async def main() -> int:
             bad_model = await http.post(f"{base}/v1/model", headers=H, json={"chatId": "p_x", "model": "  "})
             check("empty model rejected", bad_model.status == 400, str(bad_model.status))
 
+            # Reasoning depth rides on the same command; the gateway (not the bridge) clamps it.
+            captured.clear()
+            deep = await http.post(f"{base}/v1/model", headers=H,
+                                   json={"chatId": "p_model_chat", "model": "gpt-6", "provider": "saygm",
+                                         "reasoning": "high"})
+            deep_body = await deep.json()
+            check("model switch accepts a reasoning level",
+                  deep.status == 202 and deep_body.get("reasoning") == "high", str(deep.status))
+            await asyncio.sleep(0.2)
+            sent_deep = captured[-1].text if captured else ""
+            check("reasoning rides as --reasoning high on the gateway command",
+                  sent_deep == "/model gpt-6 --provider saygm --reasoning high --session", sent_deep)
+            bad_level = await http.post(f"{base}/v1/model", headers=H,
+                                       json={"chatId": "p_x", "model": "gpt-6", "reasoning": "hgih"})
+            check("unknown reasoning level rejected before it reaches the gateway", bad_level.status == 400,
+                  str(bad_level.status))
+            # The catalog reports the level the gateway recorded for the session (not a guess).
+            dst.execute("INSERT OR IGNORE INTO sessions (id, source, chat_id, started_at, message_count)"
+                        " VALUES ('smoke_reasoning', 'phone', 'p_smoke_reasoning', ?, 0)", (time.time(),))
+            dst.execute("UPDATE sessions SET model_config=? WHERE id='smoke_reasoning'",
+                        (json.dumps({"reasoning_config": {"enabled": True, "effort": "high"}}),))
+            dst.commit()
+            rc = await (await http.get(f"{base}/v1/models?session=smoke_reasoning", headers=H)).json()
+            check("model catalog reports the session's reasoning level",
+                  rc["current"].get("reasoning") == "high", str(rc["current"]))
+            dst.execute("UPDATE sessions SET model_config=? WHERE id='smoke_reasoning'",
+                        (json.dumps({"reasoning_config": {"enabled": False}}),))
+            dst.commit()
+            rc_off = await (await http.get(f"{base}/v1/models?session=smoke_reasoning", headers=H)).json()
+            check("a disabled reasoning config reads as none",
+                  rc_off["current"].get("reasoning") == "none", str(rc_off["current"]))
+
             # ---- transcript hygiene: the phone must not show agent plumbing ----
             dst.execute("INSERT INTO sessions (id, source, chat_id, started_at, message_count) VALUES (?,?,?,?,0)",
                         ("smoke_display", "phone", "p_display", time.time()))

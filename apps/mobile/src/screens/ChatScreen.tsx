@@ -138,7 +138,7 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   const currentModel = pickedModel ?? session?.model ?? catalog?.current.model ?? '';
 
   const applyModel = useCallback(
-    async (pick: { model: string; provider: string }) => {
+    async (pick: { model: string; provider: string; reasoning?: string }) => {
       await bridge.client.setModel({ sessionId, chatId: sessionId ? undefined : chatId ?? undefined, ...pick });
       // The gateway owns the switch: it validates the provider, writes the session row and answers
       // over the WebSocket ("switched to …" or why it refused). The chip re-reads the truth instead

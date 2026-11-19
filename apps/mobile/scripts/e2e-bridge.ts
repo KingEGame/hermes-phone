@@ -186,6 +186,23 @@ async function main() {
     sock.stop();
   }
 
+  // Reasoning depth: the pick carries the level, the bridge forwards it to the gateway's own
+  // `/model … --reasoning`, and a typo is refused before anything reaches the agent.
+  const cat = await client.models(sid ?? undefined);
+  check('model catalog answers with a picker inventory', cat.providers.length > 0, `${cat.providers.length} providers`);
+  const sessionModel = sid ? await client.session(sid) : null;
+  if (sid) {
+    const model = sessionModel?.model || 'e2e-reasoning-model';
+    const deep = await client.setModel({
+      sessionId: sid, model, provider: '', reasoning: 'high',
+    });
+    check('model switch accepts a reasoning level', deep.accepted && deep.reasoning === 'high', String(deep.reasoning));
+    const typo = await client
+      .setModel({ sessionId: sid, model, reasoning: 'hgih' })
+      .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
+    check('unknown reasoning level refused', typo === 'VALIDATION_ERROR:400', typo);
+  }
+
   const bad = new BridgeClient({ baseUrl: baseUrl!, token: 'nope' });
   void pair; // code pairing token stays valid alongside the one-tap one
   const err = await bad.sessions().then(() => null, (e) => e);

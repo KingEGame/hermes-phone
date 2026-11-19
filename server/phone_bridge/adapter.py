@@ -94,10 +94,34 @@ PRESENCE_DEBOUNCE_S = 2
 # Sessions that are internal plumbing, hidden from the phone list unless ?all=1.
 HIDDEN_SOURCES = ("subagent", "oneshot", "kanban")
 _TRUTHY = ("1", "true", "yes", "on")
+# What `/model … --reasoning <level>` accepts (same words as the gateway's /reasoning). `none`
+# disables thinking; the rest are depths the GATEWAY clamps per model, so the bridge only checks the
+# spelling and forwards the word untouched — it never narrows a level the gateway would honour.
+REASONING_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
 
 def _truthy(value: Any) -> bool:
     return str(value or "").strip().lower() in _TRUTHY
+
+
+def session_reasoning(model_config: Any) -> Optional[str]:
+    """The effort level a session runs at, straight out of the gateway's own ``model_config``.
+
+    The gateway writes ``{"reasoning_config": {"enabled": bool, "effort": "<level>"}}`` there when a
+    session (or the global default) has a level; ``enabled: false`` is the gateway's "none". No blob
+    or no reasoning key means "not known", which the phone renders as no level rather than a guess.
+    """
+    try:
+        cfg = json.loads(model_config) if isinstance(model_config, str) else model_config
+    except (TypeError, ValueError):
+        return None
+    rc = cfg.get("reasoning_config") if isinstance(cfg, dict) else None
+    if not isinstance(rc, dict):
+        return None
+    if rc.get("enabled") is False:
+        return "none"
+    level = str(rc.get("effort") or "").strip().lower()
+    return level if level in REASONING_LEVELS else None
 
 
 def _hermes_home() -> Path:
@@ -288,7 +312,8 @@ class StateReader:
 
     def session_row(self, session_id: str) -> Optional[dict[str, Any]]:
         with self._conn() as c:
-            r = c.execute("SELECT id, source, chat_id, ended_at, model, COALESCE(title, display_name) AS title "
+            r = c.execute("SELECT id, source, chat_id, ended_at, model, model_config, "
+                          "COALESCE(title, display_name) AS title "
                           "FROM sessions WHERE id=?", (session_id,)).fetchone()
         return dict(r) if r else None
 
@@ -1251,22 +1276,31 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         return web.json_response({"items": items})
 
     async def _h_models(self, request: "web.Request") -> "web.Response":
-        """Provider/model catalog (same inventory as the desktop picker) + the chat's current model."""
+        """Provider/model catalog (same inventory as the desktop picker) + the chat's model/effort.
+
+        ``current.reasoning`` comes from the session's own ``model_config`` — the gateway's record of
+        the level this chat runs at — so the sheet can show the truth instead of the phone's guess.
+        """
         refresh = _truthy(request.query.get("refresh"))
         data = await asyncio.to_thread(command_catalog.model_catalog, refresh)
         current = dict(data.get("current") or {})
         sid = request.query.get("session")
         if sid:
             row = await asyncio.to_thread(self._state.session_row, sid)
-            if row and row.get("model"):
-                current["model"] = row["model"]
+            if row:
+                if row.get("model"):
+                    current["model"] = row["model"]
+                current["reasoning"] = session_reasoning(row.get("model_config"))
         return web.json_response({"current": current, "providers": data.get("providers") or []})
 
     async def _h_set_model(self, request: "web.Request") -> "web.Response":
-        """Switch THIS chat's model by replaying the gateway's own ``/model … --session`` command.
+        """Switch THIS chat's model — and optionally its thinking depth — by replaying the gateway's
+        own ``/model … --session`` command.
 
         The gateway owns validation, cost guards, the session override, the DB write and the agent
-        eviction; the phone only supplies the pick. Its reply arrives over the WebSocket as a notice.
+        eviction; the phone only supplies the pick. ``reasoning`` rides along as ``--reasoning
+        <level>`` on that same command (the gateway applies and clamps it exactly like /reasoning).
+        An unknown level is refused here so a typo never reaches the gateway as a silent no-op.
         """
         try:
             body = await request.json() if request.can_read_body else {}
@@ -1275,8 +1309,12 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         target = str((body or {}).get("model") or "").strip()
         provider = str((body or {}).get("provider") or "").strip()
         sid = str((body or {}).get("sessionId") or "").strip()
+        reasoning = str((body or {}).get("reasoning") or "").strip().lower()
         if not target or any(ch in target for ch in "\n\r") or any(ch in provider for ch in "\n\r"):
             return self._err(400, "VALIDATION_ERROR", "model is required")
+        if reasoning and reasoning not in REASONING_LEVELS:
+            return self._err(400, "VALIDATION_ERROR",
+                             f"reasoning must be one of {', '.join(REASONING_LEVELS)}")
         chat_id = str((body or {}).get("chatId") or "").strip()
         if sid:
             row = await asyncio.to_thread(self._state.session_row, sid)
@@ -1297,11 +1335,13 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             err = await self._bind_route(source, sid)
             if err:
                 return self._err(503, "BIND_FAILED", f"could not attach to the session: {err}")
-        command = f"/model {target}" + (f" --provider {provider}" if provider else "") + " --session"
+        command = (f"/model {target}" + (f" --provider {provider}" if provider else "")
+                   + (f" --reasoning {reasoning}" if reasoning else "") + " --session")
         event = self._event(source, command, msg_id, [], {"device": device_id, "session": sid or None})
         asyncio.create_task(self.handle_message(event), name=f"phone-model-{msg_id[-8:]}")
         self._wake.set()
         return web.json_response({"accepted": True, "model": target, "provider": provider,
+                                  "reasoning": reasoning or None,
                                   "scope": "session", "chatId": chat_id}, status=202)
 
     async def _h_media(self, request: "web.Request") -> "web.Response":

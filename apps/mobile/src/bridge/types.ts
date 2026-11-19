@@ -141,7 +141,8 @@ export interface ModelProvider {
 }
 
 export interface ModelCatalog {
-  current: { model: string; provider: string };
+  /** `reasoning` is the level the chat runs at (gateway's own record), null/absent when unknown. */
+  current: { model: string; provider: string; reasoning?: string | null };
   providers: ModelProvider[];
 }
 
@@ -175,6 +176,8 @@ export interface SetModelResponse {
   accepted: boolean;
   model: string;
   provider: string;
+  /** The reasoning level that rode along with the pick (null when none was sent). */
+  reasoning?: string | null;
   scope: string;
   chatId: string;
 }
