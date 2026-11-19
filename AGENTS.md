@@ -16,7 +16,13 @@
 
 - `apps/mobile/src/bridge/` — `types.ts` (wire), `client.ts` (REST), `socket.ts` (WS + `since` replay),
   `mirror.ts` (pure sync reducer — all merge/outbox logic, unit-tested), `BridgeProvider.tsx` (React state).
-- `apps/mobile/src/screens/` — Pair, Sessions, Chat, Settings. Deep links: `hermes-phone://`.
+- `apps/mobile/src/screens/` — Home (dashboard: status, «вас ждут», quick actions, last chats), Sessions,
+  Search, Chat (plus the «Разговор» voice overlay), Memory («Память»: read-only brain-vault search),
+  Projects/Project, GitChanges («Изменения»: uncommitted diffs), Cron («Автоматизация»),
+  Tasks/TaskDetail («Задачи»), Settings, Pair. Deep links: `hermes-phone://`.
+- `apps/mobile/src/components/` — the sheets behind those screens: `ModelSheet` (provider/model + thinking
+  depth for THIS chat), `ArtifactSheet` (one file a tool call named), `GitDiffSheet`, `ApprovalCard`,
+  `LiveFeed`, `SlashPalette`, `ConversationOverlay`.
 - `apps/mobile/scripts/e2e-bridge.{sh,ts}` — live E2E using the app's own client code.
 - `scripts/` — release gate, APK build/verify, version code.
 
@@ -27,8 +33,14 @@ approves via localhost-only `/pair/requests/{id}/approve|deny`, Origin-checked),
 `phone-bridge.project` system-prompt section; mapping in `~/.hermes/phone_bridge/projects.json`), `/v1/sessions[?before&limit&source&all]`, `/v1/sessions/{id}`,
 `/v1/sessions/{id}/messages[?after&limit]` (GET history, POST continue any session), `/v1/chats` (new),
 `/v1/chats/{chatId}/messages` (POST), `/v1/chats/{chatId}/session`, `GET /v1/commands` (slash registry),
-`GET /v1/models[?session=]` (provider/model inventory), `POST /v1/model {sessionId|chatId,model,provider}`
-(session-scoped switch — replays the gateway's own `/model … --session`), `GET /v1/media?path=` (Hermes cache
+`GET /v1/models[?session=]` (provider/model inventory), `POST /v1/model {sessionId|chatId,model,provider?,reasoning?}`
+(session-scoped switch — replays the gateway's own `/model … --session`; `reasoning` rides along as `--reasoning
+<level>`, one of `none|minimal|low|medium|high|xhigh|max|ultra` — an unknown word is a 400, never a silent no-op),
+`GET /v1/search?q&limit&session&project` (word FTS + trigram substring search over every session — Cyrillic stems
+match; `limit` ≤100, hits carry a `<mark>`-wrapped snippet), `GET /v1/artifact?path&mode=text|raw&source=tool` (one
+file a tool call named, read-only: **project folders only**, plus the Hermes cache only when `source=tool`; `realpath`
+prefix check refuses `..`/symlink escapes; text previews ≤200 KB — 413 above that — raw/images ≤25 MB),
+`GET /v1/media?path=` (Hermes cache
 only), `GET /v1/pending` + `POST /v1/approvals/{id} {choice}` (cards for exec approval / destructive slash /
 `clarify`, resolved through the gateway's own resolvers; the adapter overrides `_send_exec_approval_prompt`,
 `send_slash_confirm`, `send_clarify` and falls back to the gateway's text prompt when no phone is connected). Message rows are display-mapped in `display.py`: compaction handoffs hidden, the gateway's "message
