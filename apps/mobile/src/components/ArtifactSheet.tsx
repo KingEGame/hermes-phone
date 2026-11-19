@@ -22,10 +22,12 @@ export function ArtifactSheet({
   const image = isImagePath(path);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [imageFailed, setImageFailed] = useState(false);
 
   useEffect(() => {
     setText(null);
     setError(null);
+    setImageFailed(false);
     if (!path || image) return;
     let alive = true;
     client.artifactText(path).then(
@@ -61,7 +63,22 @@ export function ArtifactSheet({
             </Pressable>
           </View>
           {image ? (
-            <Image source={client.artifactSource(path)} style={styles.image} resizeMode="contain" />
+            imageFailed ? (
+              <View style={styles.center} testID="artifact-unavailable">
+                <Text style={styles.unavailable}>Файл недоступен офлайн</Text>
+                <Text style={styles.unavailableHint}>
+                  Превью не загрузилось с ПК: нет связи или файла больше нет. Откройте его на компьютере.
+                </Text>
+              </View>
+            ) : (
+              <Image
+                source={client.artifactSource(path)}
+                style={styles.image}
+                resizeMode="contain"
+                onError={() => setImageFailed(true)}
+                testID="artifact-image"
+              />
+            )
           ) : error ? (
             <Text style={styles.error}>{error}</Text>
           ) : text === null ? (
@@ -102,6 +119,8 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     color: colors.text,
   },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md, gap: 4 },
   error: { fontSize: type.meta, color: colors.dangerText, paddingVertical: spacing.sm },
+  unavailable: { fontSize: type.body, color: colors.text, textAlign: 'center' },
+  unavailableHint: { fontSize: type.meta, color: colors.muted, textAlign: 'center', lineHeight: 18 },
 });

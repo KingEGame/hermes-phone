@@ -47,9 +47,14 @@ describe('reasoning levels', () => {
     assert.equal(reasoningLabel('medium'), 'Normal');
     assert.equal(reasoningLabel('high'), 'Deep');
     assert.equal(reasoningLabel('xhigh'), 'Deep');
-    assert.equal(reasoningLabel('none'), 'Fast');
+    assert.equal(reasoningLabel('max'), 'Deep');
+    assert.equal(reasoningLabel('ultra'), 'Deep');
+    // The two lowest levels keep their own names instead of posing as the `low` stop.
+    assert.equal(reasoningLabel('none'), 'Без размышлений');
+    assert.equal(reasoningLabel('minimal'), 'Минимум');
+    assert.equal(reasoningLabel('disabled'), 'Без размышлений');
+    assert.equal(reasoningLabel('nonsense'), '');
     assert.equal(reasoningLabel(''), '');
     assert.equal(reasoningLabel(null), '');
-    assert.equal(reasoningLabel('nonsense'), '');
   });
 });

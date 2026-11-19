@@ -3,7 +3,8 @@
  *
  * The gateway owns the eight levels (`none` … `ultra`) and clamps a level per model — the phone
  * never narrows that. It only offers three stops a person can reason about (fast / normal / deep)
- * and remembers which stop a gateway level lands on, so the sheet can show the truth it was told.
+ * for *setting* a depth, and reports back the level the gateway actually recorded, spelled out
+ * (`none` and `minimal` are their own names, never "Fast").
  */
 
 export const REASONING_LEVELS = [
@@ -39,11 +40,26 @@ export function levelForChoice(choice: ReasoningChoice): ReasoningLevel {
   return REASONING_CHOICES.find((c) => c.key === choice)?.level ?? 'medium';
 }
 
-/** Label for a stop (`''` when the level is unknown — never invent a depth for a chat). */
+/**
+ * How a gateway level is spelled in the header. The two lowest levels are named for what they are
+ * rather than folded into the "Fast" stop: `none` really is *no* thinking and `minimal` is its own
+ * setting, so a chat running on either must not claim it is running the `low` stop.
+ */
+const LEVEL_LABELS: Record<ReasoningLevel, string> = {
+  none: 'Без размышлений',
+  minimal: 'Минимум',
+  low: 'Fast',
+  medium: 'Normal',
+  high: 'Deep',
+  xhigh: 'Deep',
+  max: 'Deep',
+  ultra: 'Deep',
+};
+
+/** Label for a level (`''` when it is unknown — never invent a depth for a chat). */
 export function reasoningLabel(level?: string | null): string {
   const word = wrapReasoning(level);
-  if (!word) return '';
-  return REASONING_CHOICES.find((c) => c.key === choiceForLevel(word))?.label ?? '';
+  return word ? LEVEL_LABELS[word] : '';
 }
 
 /**
