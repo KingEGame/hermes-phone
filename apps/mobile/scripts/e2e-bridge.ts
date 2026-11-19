@@ -230,6 +230,56 @@ async function main() {
     .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
   check('unknown cron job refused', ghost === 'CRON_JOB_NOT_FOUND:404', ghost);
 
+  // Tasks: the PC's kanban boards, read-only (the phone can only look).
+  const kb = await client.kanban();
+  check(
+    'kanban opens the PC active board and lists every board',
+    kb.board === 'e2e-board' && kb.boards.map((b) => b.slug).join(',') === 'e2e-board,e2e-broken,e2e-second',
+    `${kb.board} / ${kb.boards.length} boards`,
+  );
+  const runCard = kb.items.find((t) => t.id === 't_e2e_run');
+  check(
+    'kanban card carries status, assignee, priority, updated and link counts',
+    !!runCard
+      && runCard.status === 'running'
+      && runCard.assignee === 'mate-dev'
+      && runCard.priority === 50
+      && !!runCard.updated_at
+      && runCard.parent_count === 1
+      && runCard.child_count === 1,
+    JSON.stringify({ updated: runCard?.updated_at, p: runCard?.parent_count, c: runCard?.child_count }),
+  );
+  check('archived cards stay off the board', !kb.items.some((t) => t.id === 't_e2e_arch'));
+  check('kanban counts cover the whole board', kb.counts.running === 1 && kb.counts.done === 1 && kb.counts.archived === 1, JSON.stringify(kb.counts));
+  const filtered = await client.kanban({ status: 'todo' });
+  check('status filter narrows the cards but not the counts', filtered.items.length === 1 && filtered.items[0].id === 't_e2e_todo' && filtered.counts.done === 1);
+  const other = await client.kanban({ board: 'e2e-second' });
+  check('the board switcher reads another board', other.board === 'e2e-second' && other.items.length === 0);
+  const brokenBoard = await client.kanban({ board: 'e2e-broken' });
+  check('a board with a foreign schema degrades to an empty list', brokenBoard.items.length === 0 && brokenBoard.board === 'e2e-broken');
+  const noBoard = await client
+    .kanban({ board: 'ghost-board' })
+    .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
+  check('unknown board refused', noBoard === 'KANBAN_BOARD_NOT_FOUND:404', noBoard);
+  const badBoardName = await client
+    .kanban({ board: '../etc' })
+    .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
+  check('board name cannot walk the PC filesystem', badBoardName === 'VALIDATION_ERROR:400', badBoardName);
+
+  const detail = await client.kanbanTask('e2e-board', 't_e2e_done');
+  check('task detail carries the description', detail.task.body === 'Done description.' && detail.task.title === 'Finished card');
+  check('task detail carries the last run summary', detail.last_run?.summary === 'Shipped the thing', detail.last_run?.outcome ?? 'none');
+  check(
+    'task detail carries the comment timeline in order',
+    detail.comments.map((c) => c.body).join('|') === 'first comment|second comment',
+    detail.comments.length + ' comments',
+  );
+  check('task detail links the parent card', detail.parents[0]?.id === 't_e2e_run', detail.parents.map((p) => p.id).join(','));
+  const ghostTask = await client
+    .kanbanTask('e2e-board', 't_ghost')
+    .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
+  check('unknown task refused', ghostTask === 'KANBAN_TASK_NOT_FOUND:404', ghostTask);
+
   const bad = new BridgeClient({ baseUrl: baseUrl!, token: 'nope' });
   void pair; // code pairing token stays valid alongside the one-tap one
   const err = await bad.sessions().then(() => null, (e) => e);

@@ -7,6 +7,8 @@ import type {
   CronAction,
   CronActionResponse,
   CronJobsPage,
+  KanbanPage,
+  KanbanTaskDetail,
   Health,
   ModelCatalog,
   Project,
@@ -289,6 +291,24 @@ export class BridgeClient {
    */
   cronAction(id: string, action: CronAction): Promise<CronActionResponse> {
     return this.request('POST', `/v1/cron/${encodeURIComponent(id)}/${action}`);
+  }
+
+  /**
+   * Task boards on the PC (`GET /v1/kanban`) — a read-only projection of the dispatcher's own
+   * `~/.hermes/kanban/boards/<slug>/kanban.db`. `board` defaults to the PC's active board; `status`
+   * narrows the card list while `counts` always describe the whole board.
+   */
+  kanban(q: { board?: string; status?: string } = {}): Promise<KanbanPage> {
+    const qs = new URLSearchParams();
+    if (q.board) qs.set('board', q.board);
+    if (q.status) qs.set('status', q.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request('GET', `/v1/kanban${suffix}`);
+  }
+
+  /** One card: header, description, the last run's summary and the comment timeline. */
+  kanbanTask(board: string, taskId: string): Promise<KanbanTaskDetail> {
+    return this.request('GET', `/v1/kanban/${encodeURIComponent(board)}/${encodeURIComponent(taskId)}`);
   }
 
   /** Slash-command catalog from the gateway's own registry (desktop composer parity). */

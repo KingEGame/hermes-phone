@@ -17,6 +17,8 @@ import { RecordConversationScreen } from './src/screens/RecordConversationScreen
 import { SearchScreen } from './src/screens/SearchScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { TaskDetailScreen } from './src/screens/TaskDetailScreen';
+import { TasksScreen } from './src/screens/TasksScreen';
 import { colors } from './src/theme';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -34,6 +36,8 @@ const linking: LinkingOptions<RootStackParamList> = {
       Chat: 'session/:sessionId',
       Settings: 'settings',
       Cron: 'cron',
+      Tasks: 'tasks',
+      TaskDetail: 'tasks/:board/:taskId',
     },
   },
 };
@@ -79,6 +83,12 @@ function Root() {
           <Stack.Screen name="Chat" component={ChatScreen} options={{ title: 'Chat' }} />
           <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
           <Stack.Screen name="Cron" component={CronScreen} options={{ title: 'Automation' }} />
+          <Stack.Screen name="Tasks" component={TasksScreen} options={{ title: 'Tasks' }} />
+          <Stack.Screen
+            name="TaskDetail"
+            component={TaskDetailScreen}
+            options={({ route }) => ({ title: route.params.title ? `${route.params.title.slice(0, 24)}` : 'Task' })}
+          />
           <Stack.Screen name="Mate" component={MateScreen} options={{ headerShown: false, animation: 'fade' }} />
           <Stack.Screen name="Record" component={RecordConversationScreen} options={{ title: 'Record conversation' }} />
         </Stack.Navigator>

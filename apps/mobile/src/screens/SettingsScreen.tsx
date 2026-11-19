@@ -72,6 +72,17 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
         </Text>
       </View>
 
+      <Text style={styles.section}>Tasks</Text>
+      <View style={styles.card}>
+        <Pressable style={styles.button} onPress={() => navigation.navigate('Tasks')} testID="open-tasks">
+          <Text style={styles.buttonText}>Task board</Text>
+        </Pressable>
+        <Text style={styles.note}>
+          The PC's kanban boards: columns by status, tap a card for its description, the last run's
+          summary and the comment timeline. Read-only — work moves on the PC.
+        </Text>
+      </View>
+
       <Text style={styles.section}>Audio recording</Text>
       <View style={styles.card}>
         <Pressable style={styles.button} onPress={() => navigation.navigate('Record')}>

@@ -249,6 +249,97 @@ export interface CronJobsPage {
   items: CronJob[];
 }
 
+/**
+ * One task board on the PC (`GET /v1/kanban`) — a directory in `~/.hermes/kanban/boards`.
+ * Read-only: the phone never creates, moves or completes a card.
+ */
+export interface KanbanBoard {
+  slug: string;
+  name: string;
+  description: string;
+  archived: boolean;
+  task_count: number;
+}
+
+/** The dispatcher's status vocabulary; unknown values from a foreign board still render as-is. */
+export type KanbanStatus =
+  | 'triage'
+  | 'todo'
+  | 'ready'
+  | 'running'
+  | 'review'
+  | 'blocked'
+  | 'scheduled'
+  | 'done'
+  | 'archived';
+
+/** One card as the board list shows it. `updated_at` is the newest audit stamp on the PC. */
+export interface KanbanTask {
+  id: string;
+  title: string;
+  /** Known status or whatever a foreign board put there — never invented into a column. */
+  status: KanbanStatus | string;
+  assignee: string | null;
+  priority: number;
+  created_at: string | null;
+  updated_at: string | null;
+  parent_count: number;
+  child_count: number;
+}
+
+export interface KanbanPage {
+  /** Every board the PC knows, for the switcher. */
+  boards: KanbanBoard[];
+  /** The board that was read; null only when the PC has no boards at all. */
+  board: string | null;
+  /** The status filter that was applied, if any. */
+  status: string | null;
+  items: KanbanTask[];
+  /** Per-status totals for the whole board (not just the filtered page). */
+  counts: Record<string, number>;
+  /** Column order the PC uses. */
+  columns: string[];
+}
+
+export interface KanbanComment {
+  id: number;
+  author: string;
+  body: string;
+  created_at: string | null;
+}
+
+/** The most recent run that left a summary — what the worker said it did. */
+export interface KanbanRun {
+  summary: string;
+  outcome: string | null;
+  status: string | null;
+  ended_at: string | null;
+}
+
+export interface KanbanTaskRef {
+  id: string;
+  title: string;
+  status: string;
+}
+
+export interface KanbanTaskDetail {
+  board: string;
+  task: KanbanTask & {
+    body: string | null;
+    body_truncated: boolean;
+    created_by: string | null;
+    result: string | null;
+    last_failure_error: string | null;
+    block_kind: string | null;
+    completion_contract: string | null;
+  };
+  last_run: KanbanRun | null;
+  comments: KanbanComment[];
+  parents: KanbanTaskRef[];
+  children: KanbanTaskRef[];
+  columns: string[];
+}
+
 export interface PairCompleteRequest {
   code: string;
   pairId?: string;

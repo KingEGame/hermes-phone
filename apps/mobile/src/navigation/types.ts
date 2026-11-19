@@ -13,6 +13,10 @@ export type RootStackParamList = {
   Settings: undefined;
   /** «Автоматизация»: the PC's scheduled jobs (`GET /v1/cron` + pause/resume/run). */
   Cron: undefined;
+  /** «Задачи»: the PC's kanban boards (`GET /v1/kanban`), read-only. */
+  Tasks: undefined;
+  /** One card (`GET /v1/kanban/{board}/{task}`): description, last summary, comment timeline. */
+  TaskDetail: { board: string; taskId: string; title?: string };
   Record: undefined;
   /** T15: Mate presence mirror — always-on status screen. */
   Mate: undefined;

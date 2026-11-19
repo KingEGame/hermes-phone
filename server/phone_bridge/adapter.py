@@ -57,6 +57,7 @@ except ImportError:  # loaded as a top-level module (tests)
 try:
     from . import approvals as phone_approvals
     from . import artifacts as phone_artifacts
+    from . import boards as phone_boards
     from . import catalog as command_catalog
     from . import cronjobs as phone_cronjobs
     from . import display as message_display
@@ -64,6 +65,7 @@ try:
 except ImportError:  # loaded as a top-level module (tests)
     import approvals as phone_approvals  # type: ignore[no-redef]
     import artifacts as phone_artifacts  # type: ignore[no-redef]
+    import boards as phone_boards  # type: ignore[no-redef]
     import catalog as command_catalog  # type: ignore[no-redef]
     import cronjobs as phone_cronjobs  # type: ignore[no-redef]
     import display as message_display  # type: ignore[no-redef]
@@ -711,6 +713,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_get("/v1/search", self._h_search)
             r.add_get("/v1/cron", self._h_cron)
             r.add_post("/v1/cron/{jid}/{action}", self._h_cron_action)
+            r.add_get("/v1/kanban", self._h_kanban)
+            r.add_get("/v1/kanban/{board}/{tid}", self._h_kanban_task)
             r.add_get("/v1/sessions", self._h_sessions)
             r.add_get("/v1/sessions/{sid}", self._h_session)
             r.add_get("/v1/sessions/{sid}/messages", self._h_messages)
@@ -1568,6 +1572,32 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         if not res["ok"]:
             logger.warning("[phone] cron %s %s: %s", action, jid, (res["stdout_tail"] or "")[-300:])
         return web.json_response({**res, "id": jid, "action": action})
+
+    async def _h_kanban(self, request: "web.Request") -> "web.Response":
+        """The PC's task boards (``GET /v1/kanban?board=&status=``), read-only.
+
+        A projection of the dispatcher's own ``kanban/boards/<slug>/kanban.db``; the connection is
+        opened ``mode=ro`` and the bridge has no write path at all (see ``boards.py``). A broken or
+        foreign board degrades to an empty list, an unknown board is a 404.
+        """
+        board = str(request.query.get("board") or "").strip() or None
+        status = request.query.get("status")
+        limit = request.query.get("limit")
+        try:
+            page = await asyncio.to_thread(phone_boards.read_board, self._home, board, status, limit)
+        except phone_boards.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        return web.json_response(page)
+
+    async def _h_kanban_task(self, request: "web.Request") -> "web.Response":
+        """One card (``GET /v1/kanban/{board}/{task}``): header, description, last summary, comments."""
+        board = str(request.match_info.get("board") or "").strip()
+        tid = str(request.match_info.get("tid") or "").strip()
+        try:
+            detail = await asyncio.to_thread(phone_boards.read_task, self._home, board, tid)
+        except phone_boards.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        return web.json_response(detail)
 
     async def _h_chat_session(self, request: "web.Request") -> "web.Response":
         sid = await asyncio.to_thread(self._state.find_phone_session, request.match_info["chat_id"])

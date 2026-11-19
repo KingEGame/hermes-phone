@@ -586,6 +586,112 @@ async def main() -> int:
                   refused["ok"] is False and "not found" in refused["stdout_tail"], refused["stdout_tail"])
             os.environ["PHONE_BRIDGE_HERMES_BIN"] = str(stub)
 
+            # ---- kanban (ЗАДАЧИ): read-only boards, columns by status, card detail ----
+            # PHONE_BRIDGE_KANBAN_DIR points at a temp fixture tree: the real ~/.hermes/kanban boards are
+            # never opened, and the rows are written here, not by the bridge.
+            kdir = tmp / "kanban"
+            (kdir / "boards").mkdir(parents=True)
+            task_schema = """
+                CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT, assignee TEXT,
+                    status TEXT NOT NULL, priority INTEGER DEFAULT 0, created_by TEXT, created_at INTEGER NOT NULL,
+                    started_at INTEGER, completed_at INTEGER, result TEXT, last_failure_error TEXT,
+                    block_kind TEXT, completion_contract TEXT);
+                CREATE TABLE task_links (parent_id TEXT NOT NULL, child_id TEXT NOT NULL,
+                    PRIMARY KEY (parent_id, child_id));
+                CREATE TABLE task_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+                    author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL);
+                CREATE TABLE task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+                    run_id INTEGER, kind TEXT NOT NULL, payload TEXT, created_at INTEGER NOT NULL);
+                CREATE TABLE task_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+                    profile TEXT, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER,
+                    outcome TEXT, summary TEXT);
+            """
+
+            def make_board(slug, name, *, create_schema=True):
+                d = kdir / "boards" / slug
+                d.mkdir(parents=True)
+                (d / "board.json").write_text(json.dumps({"slug": slug, "name": name,
+                                                          "description": "smoke fixture"}), "utf-8")
+                c = sqlite3.connect(d / "kanban.db")
+                if create_schema:
+                    c.executescript(task_schema)
+                else:
+                    c.execute("CREATE TABLE foreign_only (x TEXT)")
+                    c.commit()
+                return c, d / "kanban.db"
+
+            now = int(time.time())
+            conn, kdb = make_board("smoke-board", "Smoke Board")
+            conn.executemany(
+                "INSERT INTO tasks(id,title,status,assignee,priority,created_at,started_at,completed_at,body,created_by)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                [("t_smoke_run", "Running card", "running", "mate-dev", 60, now - 600, now - 500, None,
+                  None, "user"),
+                 ("t_smoke_todo", "Queued card", "todo", "mate-dev", 20, now - 400, None, None,
+                  None, "user"),
+                 ("t_smoke_done", "Done card", "done", "mate-dev", 80, now - 900, now - 800, now - 300,
+                  "Body from the PC.", "user"),
+                 ("t_smoke_arch", "Archived card", "archived", "mate-dev", 5, now - 9000, None, None,
+                  None, "user")])
+            conn.executemany("INSERT INTO task_links(parent_id, child_id) VALUES (?,?)",
+                             [("t_smoke_todo", "t_smoke_run"), ("t_smoke_run", "t_smoke_done")])
+            conn.executemany("INSERT INTO task_comments(task_id, author, body, created_at) VALUES (?,?,?,?)",
+                             [("t_smoke_done", "mate-dev", "second", now - 250),
+                              ("t_smoke_done", "user", "first", now - 280)])
+            conn.executemany("INSERT INTO task_runs(task_id, profile, status, started_at, ended_at, outcome, summary)"
+                             " VALUES (?,?,?,?,?,?,?)",
+                             [("t_smoke_done", "mate-dev", "done", now - 800, now - 300, "completed",
+                               "Shipped it")])
+            conn.commit(); conn.close()
+            broken_conn, _broken_db = make_board("smoke-broken", "Broken Board", create_schema=False)
+            broken_conn.close()
+            (kdir / "current").write_text("smoke-board", "utf-8")
+            os.environ["PHONE_BRIDGE_KANBAN_DIR"] = str(kdir)
+            kbytes = kdb.read_bytes()
+
+            kanban_anon = await http.get(f"{base}/v1/kanban")
+            check("kanban requires a paired device", kanban_anon.status == 401, str(kanban_anon.status))
+            kanban_res = await (await http.get(f"{base}/v1/kanban", headers=H)).json()
+            cards = {t["id"]: t for t in kanban_res["items"]}
+            check("kanban opens the PC active board", kanban_res["board"] == "smoke-board",
+                  str(kanban_res["board"]))
+            check("kanban lists the boards for the switcher",
+                  [b["slug"] for b in kanban_res["boards"]] == ["smoke-board", "smoke-broken"],
+                  str([b["slug"] for b in kanban_res["boards"]]))
+            run_card = cards.get("t_smoke_run") or {}
+            check("kanban card carries status/assignee/priority/updated/counts",
+                  run_card.get("status") == "running" and run_card.get("assignee") == "mate-dev"
+                  and run_card.get("priority") == 60 and run_card.get("updated_at")
+                  and run_card.get("parent_count") == 1 and run_card.get("child_count") == 1, str(run_card))
+            check("kanban hides archived cards", "t_smoke_arch" not in cards, str(sorted(cards)))
+            kanban_arch = await (await http.get(f"{base}/v1/kanban", headers=H,
+                                                params={"status": "archived"})).json()
+            check("kanban can show the archive when asked",
+                  [t["id"] for t in kanban_arch["items"]] == ["t_smoke_arch"], str(kanban_arch["items"]))
+            kanban_status = await http.get(f"{base}/v1/kanban", headers=H, params={"status": "invented"})
+            check("unknown kanban status -> 400", kanban_status.status == 400, str(kanban_status.status))
+            kanban_ghost = await http.get(f"{base}/v1/kanban", headers=H, params={"board": "ghost"})
+            check("unknown board -> 404", kanban_ghost.status == 404, str(kanban_ghost.status))
+            kanban_traversal = await http.get(f"{base}/v1/kanban", headers=H, params={"board": "../state"})
+            check("board name cannot leave the kanban dir -> 400", kanban_traversal.status == 400,
+                  str(kanban_traversal.status))
+            kanban_broken = await http.get(f"{base}/v1/kanban", headers=H, params={"board": "smoke-broken"})
+            kanban_broken_res = await kanban_broken.json()
+            check("a board with a broken schema degrades to an empty list, not 500",
+                  kanban_broken.status == 200 and kanban_broken_res["items"] == [], str(kanban_broken.status))
+            detail = await (await http.get(f"{base}/v1/kanban/smoke-board/t_smoke_done", headers=H)).json()
+            check("card detail carries title, body and the last summary",
+                  detail["task"]["title"] == "Done card" and detail["task"]["body"] == "Body from the PC."
+                  and detail["last_run"]["summary"] == "Shipped it", str(detail.get("last_run")))
+            check("card detail carries the comment timeline in order",
+                  [c["body"] for c in detail["comments"]] == ["first", "second"],
+                  str([c["body"] for c in detail["comments"]]))
+            check("card detail links its parent", [p["id"] for p in detail["parents"]] == ["t_smoke_run"],
+                  str(detail["parents"]))
+            kanban_task_ghost = await http.get(f"{base}/v1/kanban/smoke-board/t_ghost", headers=H)
+            check("unknown card -> 404", kanban_task_ghost.status == 404, str(kanban_task_ghost.status))
+            check("kanban never wrote the board", kdb.read_bytes() == kbytes)
+
             empty = await http.post(f"{base}/v1/chats/{chat}/messages", headers=H, json={"text": " "})
             check("empty message rejected", empty.status == 400, str(empty.status))
             dup = await (await http.post(f"{base}/v1/chats/{chat}/messages", headers=H,

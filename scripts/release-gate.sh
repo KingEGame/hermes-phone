@@ -25,6 +25,8 @@ STEPS=(
   "test:server-approvals|python3 server/phone_bridge/approvals_test.py"
   # Cron view + CLI actions (fixture jobs.json, stub CLI — no real job is touched).
   "test:server-cronjobs|python3 server/phone_bridge/cronjobs_test.py"
+  # Kanban boards: read-only projection of <hermes home>/kanban/boards/<slug>/kanban.db.
+  "test:server-boards|python3 server/phone_bridge/boards_test.py"
   # T16+: a release must embed the PC's real bridge root CA, never the placeholder.
   "tls:root-ca|! openssl x509 -in apps/mobile/bridge_root_ca.pem -noout -subject | grep -q PLACEHOLDER"
 )

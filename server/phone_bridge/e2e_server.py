@@ -37,6 +37,64 @@ _stub.write_text('#!/bin/sh\necho "Job $2 $3: ok"\n', "utf-8")
 _stub.chmod(0o755)
 os.environ["PHONE_BRIDGE_HERMES_BIN"] = str(_stub)
 
+# Kanban: the bridge reads <hermes home>/kanban/boards/<slug>/kanban.db read-only (the same files the
+# dispatcher and `hermes kanban` write). Fixture boards here: one real board with cards/links/comments,
+# an empty second board (the switcher), and one with a foreign schema (must degrade, not 500).
+_KANBAN_SCHEMA = """
+CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT, assignee TEXT,
+    status TEXT NOT NULL, priority INTEGER DEFAULT 0, created_by TEXT, created_at INTEGER NOT NULL,
+    started_at INTEGER, completed_at INTEGER, result TEXT, last_failure_error TEXT, block_kind TEXT,
+    completion_contract TEXT);
+CREATE TABLE task_links (parent_id TEXT NOT NULL, child_id TEXT NOT NULL, PRIMARY KEY (parent_id, child_id));
+CREATE TABLE task_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, author TEXT NOT NULL,
+    body TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, run_id INTEGER,
+    kind TEXT NOT NULL, payload TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE task_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, profile TEXT,
+    status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, summary TEXT);
+"""
+_NOW = int(time.time())
+_kanban = TMP / "kanban"
+(_kanban / "boards").mkdir(parents=True, exist_ok=True)
+
+
+def _board(slug: str, name: str, *, schema: bool = True) -> sqlite3.Connection:
+    d = _kanban / "boards" / slug
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "board.json").write_text(json.dumps({"slug": slug, "name": name, "description": "e2e fixture"}), "utf-8")
+    conn = sqlite3.connect(d / "kanban.db")
+    if schema:
+        conn.executescript(_KANBAN_SCHEMA)
+    else:
+        conn.execute("CREATE TABLE foreign_only (x TEXT)")
+        conn.commit()
+    return conn
+
+
+_b = _board("e2e-board", "E2E Board")
+_b.executemany(
+    "INSERT INTO tasks(id,title,status,assignee,priority,created_at,started_at,completed_at,body,created_by)"
+    " VALUES (?,?,?,?,?,?,?,?,?,?)",
+    [("t_e2e_run", "Live card on the phone", "running", "mate-dev", 50, _NOW - 600, _NOW - 500, None,
+      "Card description from the PC.", "user"),
+     ("t_e2e_todo", "Queued card", "todo", "mate-dev", 10, _NOW - 400, None, None, None, "user"),
+     ("t_e2e_done", "Finished card", "done", "mate-dev", 90, _NOW - 900, _NOW - 800, _NOW - 300,
+      "Done description.", "user"),
+     ("t_e2e_arch", "Archived card", "archived", "mate-dev", 5, _NOW - 9000, None, None, None, "user")])
+_b.executemany("INSERT INTO task_links(parent_id, child_id) VALUES (?,?)",
+               [("t_e2e_todo", "t_e2e_run"), ("t_e2e_run", "t_e2e_done")])
+_b.executemany("INSERT INTO task_comments(task_id, author, body, created_at) VALUES (?,?,?,?)",
+               [("t_e2e_done", "mate-dev", "second comment", _NOW - 250),
+                ("t_e2e_done", "user", "first comment", _NOW - 280)])
+_b.execute("INSERT INTO task_events(task_id, kind, created_at) VALUES ('t_e2e_run','heartbeat',?)", (_NOW - 100,))
+_b.executemany("INSERT INTO task_runs(task_id, profile, status, started_at, ended_at, outcome, summary)"
+               " VALUES (?,?,?,?,?,?,?)",
+               [("t_e2e_done", "mate-dev", "done", _NOW - 800, _NOW - 300, "completed", "Shipped the thing")])
+_b.commit(); _b.close()
+_second = _board("e2e-second", "Second Board"); _second.commit(); _second.close()
+_broken = _board("e2e-broken", "Broken Board", schema=False); _broken.close()
+(_kanban / "current").write_text("e2e-board", "utf-8")
+
 from gateway.config import GatewayConfig, PlatformConfig
 from gateway.platform_registry import PlatformEntry, platform_registry
 from gateway.session import AsyncSessionStore, SessionStore
