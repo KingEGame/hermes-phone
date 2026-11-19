@@ -646,6 +646,21 @@ function RowView({
               <X size={16} color={colors.muted} />
             </Pressable>
           </View>
+        ) : item.state === 'queued' ? (
+          // The PC is unreachable: the message is safe in the durable queue and goes out by itself
+          // on the next hello — no error, just the wait and a way to cancel it.
+          <View style={styles.failRow}>
+            <Text style={styles.meta} numberOfLines={1}>
+              Ждёт ПК · отправится, когда ПК появится
+            </Text>
+            <Pressable
+              onPress={() => onDiscard(item.clientMessageId)}
+              hitSlop={8}
+              accessibilityLabel="Delete queued message"
+            >
+              <X size={14} color={colors.muted} />
+            </Pressable>
+          </View>
         ) : (
           <Text style={styles.meta}>{item.state === 'sending' ? 'Sending…' : 'Delivered to PC'}</Text>
         )}

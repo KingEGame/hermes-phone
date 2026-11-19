@@ -15,7 +15,12 @@ import type {
   WsVoiceReply,
 } from './types';
 
-export type OutboxState = 'sending' | 'sent' | 'failed';
+/**
+ * `queued` — the PC is away; the message waits in the durable queue ("Ждёт ПК").
+ * `sending` — in flight right now. `sent` — the PC accepted it, waiting for state.db to show the row.
+ * `failed` — rejected (or an upload that cannot be retried blind); the user decides retry/discard.
+ */
+export type OutboxState = 'queued' | 'sending' | 'sent' | 'failed';
 
 export interface OutboxItem {
   clientMessageId: string;
@@ -27,6 +32,8 @@ export interface OutboxItem {
   /** Files sent with the message (shown on the pending bubble; resent on retry). */
   attachments?: Attachment[];
   state: OutboxState;
+  /** Delivery attempts so far (persisted: an interrupted send comes back as `queued`). */
+  attempts: number;
   createdAt: number;
   /** Mirror cursor when queued — only later user messages can confirm it. */
   afterId: number;
@@ -364,27 +371,73 @@ export function applyEvent(st: MirrorState, ev: WsServerEvent): MirrorState {
 
 // ── outbox (optimistic phone → PC messages) ──────────────────────────────────
 
+/** A queued message older than this is stale: the PC was away for a day and the user has moved on. */
+export const OUTBOX_TTL_MS = 24 * 60 * 60 * 1000;
+/** Hard cap on the queue (oldest go first). */
+export const OUTBOX_MAX = 50;
+
+/** Drop expired entries and cap the size — `protect` is the item being (re)queued right now. */
+export function pruneOutbox(
+  st: MirrorState,
+  now = Date.now(),
+  ttlMs = OUTBOX_TTL_MS,
+  max = OUTBOX_MAX,
+  protect?: string,
+): MirrorState {
+  let keep = st.outbox.filter((o) => o.clientMessageId === protect || now - o.createdAt <= ttlMs);
+  while (keep.length > max) {
+    const victim = [...keep]
+      .filter((o) => o.clientMessageId !== protect)
+      .sort((a, b) => a.createdAt - b.createdAt)[0];
+    if (!victim) break;
+    keep = keep.filter((o) => o.clientMessageId !== victim.clientMessageId);
+  }
+  return keep.length === st.outbox.length ? st : { ...st, outbox: keep };
+}
+
 export function enqueue(
   st: MirrorState,
-  item: Omit<OutboxItem, 'state' | 'createdAt' | 'afterId'>,
+  item: Omit<OutboxItem, 'state' | 'createdAt' | 'afterId' | 'attempts'> & { state?: OutboxState },
   now = Date.now(),
 ): MirrorState {
   const prev = st.outbox.find((o) => o.clientMessageId === item.clientMessageId);
-  const entry: OutboxItem = { ...item, state: 'sending', createdAt: prev?.createdAt ?? now, afterId: prev?.afterId ?? st.cursor };
+  const entry: OutboxItem = {
+    ...item,
+    state: item.state ?? 'sending',
+    createdAt: prev?.createdAt ?? now,
+    afterId: prev?.afterId ?? st.cursor,
+    attempts: prev?.attempts ?? 0,
+  };
   // A new message from the user retires earlier standalone replies (e.g. the /model listing) in that chat.
   const live = st.live.filter((l) => l.duringTurn || !belongs(l, item.sessionId, item.chatId));
-  return { ...st, live, outbox: [...st.outbox.filter((o) => o.clientMessageId !== item.clientMessageId), entry] };
+  const outbox = [...st.outbox.filter((o) => o.clientMessageId !== item.clientMessageId), entry];
+  return pruneOutbox({ ...st, live, outbox }, now, OUTBOX_TTL_MS, OUTBOX_MAX, entry.clientMessageId);
 }
 
 export function markOutbox(st: MirrorState, clientMessageId: string, state: OutboxState, error?: string): MirrorState {
   return {
     ...st,
-    outbox: st.outbox.map((o) => (o.clientMessageId === clientMessageId ? { ...o, state, error } : o)),
+    outbox: st.outbox.map((o) =>
+      o.clientMessageId === clientMessageId
+        ? {
+            ...o,
+            state,
+            error,
+            // Every hop into "sending" is one delivery attempt; persists across restarts.
+            attempts: state === 'sending' && o.state !== 'sending' ? o.attempts + 1 : o.attempts,
+          }
+        : o,
+    ),
   };
 }
 
 export function dropOutbox(st: MirrorState, clientMessageId: string): MirrorState {
   return { ...st, outbox: st.outbox.filter((o) => o.clientMessageId !== clientMessageId) };
+}
+
+/** Replace the whole queue (hydrating the durable store after a cold start). */
+export function setOutbox(st: MirrorState, items: OutboxItem[]): MirrorState {
+  return { ...st, outbox: items };
 }
 
 /** Accepted items disappear once state.db holds the same user text in that chat's session. */

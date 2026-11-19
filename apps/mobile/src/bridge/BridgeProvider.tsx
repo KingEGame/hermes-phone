@@ -16,10 +16,13 @@ import {
   enqueue,
   markOutbox,
   setMessages,
+  setOutbox,
   setSessions,
   upsertSession,
   type MirrorState,
 } from './mirror';
+import { flushQueue, restoreQueue, type DeliveryResult, type QueueItem } from './messageQueue';
+import { loadMessageQueue, saveMessageQueue, clearMessageQueue } from './messageQueueStore';
 import {
   forgetHub,
   hubKeyFor,
@@ -142,13 +145,20 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   const socketRef = useRef<BridgeSocket | null>(null);
   const hubsRef = useRef<HubRecord[]>([]);
   const activeKeyRef = useRef<string | null>(null);
+  // Durable queue: hydrated per hub after the pairing loads, written back on every change, flushed
+  // oldest-first on every hello. `flushing` keeps two runs from interleaving the order.
+  const queueReady = useRef(false);
+  const flushing = useRef(false);
+  const flushAgain = useRef(false);
+  const flushRef = useRef<() => Promise<void>>(async () => {});
 
   const update = useCallback((fn: (s: MirrorState) => MirrorState) => {
-    setMirror((prev) => {
-      const next = fn(prev);
-      mirrorRef.current = next;
-      return next;
-    });
+    // The ref is the source of truth (delivery, persistence and the queue read it synchronously);
+    // React only renders the result. Computing from the ref, not from a queued setState updater,
+    // keeps two updates in the same tick from overwriting each other.
+    const next = fn(mirrorRef.current);
+    mirrorRef.current = next;
+    setMirror(next);
   }, []);
 
   const applyHubs = useCallback((next: HubRecord[]) => {
@@ -166,13 +176,29 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   const pairingRef = useRef(pairing);
   pairingRef.current = pairing;
 
+  /** Where the phone stands with the PC — declared early: sending and the queue flush depend on it. */
+  const connection: Connection = !pairing.token
+    ? 'unpaired'
+    : revoked
+      ? 'revoked'
+      : socketState === 'open'
+        ? 'online'
+        : socketState === 'closed'
+          ? 'offline'
+          : 'connecting';
+
   /**
    * Bring the app onto one hub: its pairing drives the client/socket, and everything that belonged to
    * the previous PC (mirror, session cursor, health, cards) is dropped — two PCs never share history.
+   * The message queue is per PC too: it is reloaded from the durable store, so a draft sent while the
+   * app was killed still goes out when this hub comes back.
    */
   const adopt = useCallback(
     async (record: HubRecord | null) => {
       const p = record ? await loadHub(deviceKV, record) : null;
+      const key = record?.key ?? null;
+      // Stop persistence of the old PC's queue before the mirror is cleared.
+      queueReady.current = false;
       mirrorRef.current = emptyMirror;
       setMirror(emptyMirror);
       openSessions.current.clear();
@@ -180,11 +206,21 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       setHealth(null);
       setLastError(null);
       setRevoked(false);
-      applyActiveKey(record?.key ?? null);
+      applyActiveKey(key);
       const next = p ?? blankPairing();
       pairingRef.current = next;
       setPairing(next);
       setActiveUrl(p ? p.addresses[0] ?? p.baseUrl : '');
+      // Whatever was queued for this PC before the app died comes back (interrupted sends become
+      // `queued`, expired entries are dropped); the socket's hello delivers them in order.
+      const restored = key ? restoreQueue(await loadMessageQueue(key)) : [];
+      if (restored.length) {
+        const withQueue = setOutbox(mirrorRef.current, restored);
+        mirrorRef.current = withQueue;
+        setMirror(withQueue);
+      }
+      queueReady.current = true;
+      if (socketRef.current?.getState() === 'open') void flushRef.current();
     },
     [applyActiveKey],
   );
@@ -194,15 +230,10 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       const state = await loadHubState(deviceKV);
       applyHubs(state.hubs);
       const record = state.hubs.find((h) => h.key === state.active) ?? state.hubs[0] ?? null;
-      const p = record ? await loadHub(deviceKV, record) : null;
-      applyActiveKey(record?.key ?? null);
-      const next = p ?? blankPairing();
-      pairingRef.current = next;
-      setPairing(next);
-      setActiveUrl(p ? p.addresses[0] ?? p.baseUrl : '');
+      await adopt(record);
       setReady(true);
     })();
-  }, [applyHubs, applyActiveKey]);
+  }, [applyHubs, adopt]);
 
   /** Remember new addresses the PC reports (e.g. a new Wi-Fi IP) so roaming keeps working. */
   const learnAddresses = useCallback(async (more: string[] | undefined) => {
@@ -359,7 +390,11 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       baseUrl,
       token: pairing.token,
       getSince: () => mirrorRef.current.cursor,
-      onEvent: (ev) => update((s) => applyEvent(s, ev)),
+      onEvent: (ev) => {
+        update((s) => applyEvent(s, ev));
+        // The PC is reachable again: everything typed while it was away goes out, oldest first.
+        if (ev.type === 'server.hello') void flushRef.current();
+      },
       onState: setSocketState,
       // Android: route through the root-CA-verified OkHttp socket (platform WS ignores NSC).
       WebSocketImpl: pickBridgeWebSocket() ?? undefined,
@@ -505,6 +540,8 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       }
       const state = await forgetHub(deviceKV, { hubs: hubsRef.current, active: activeKeyRef.current }, key);
       applyHubs(state.hubs);
+      // A forgotten PC takes its undelivered messages with it — nothing is resurrected on a re-pair.
+      void clearMessageQueue(key).catch(() => undefined);
       if (key === activeKeyRef.current) {
         const next = state.hubs.find((h) => h.key === state.active) ?? null;
         await adopt(next);
@@ -523,25 +560,62 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
 
   const newChat = useCallback(async (project?: string) => (await client.newChat(project)).chatId, [client]);
 
-  const deliver = useCallback(
-    async (target: SendTarget, text: string, id: string, files: Attachment[] = [], voice?: boolean) => {
+  /** One delivery attempt. "Offline" is decided here so the queue can keep the order intact. */
+  const deliverItem = useCallback(
+    async (item: QueueItem): Promise<DeliveryResult> => {
       try {
-        if (target.sessionId) await client.sendToSession(target.sessionId, text, id, files, voice);
-        else if (target.chatId) await client.send(target.chatId, text, id, files, voice);
-        else throw new Error('Nothing to send to');
-        update((s) => markOutbox(s, id, 'sent'));
+        if (item.sessionId) {
+          await client.sendToSession(item.sessionId, item.text, item.clientMessageId, item.attachments ?? [], voiceReplies);
+        } else if (item.chatId) {
+          await client.send(item.chatId, item.text, item.clientMessageId, item.attachments ?? [], voiceReplies);
+        } else {
+          return { ok: false, offline: false, error: 'Nothing to send to' };
+        }
+        return { ok: true };
       } catch (err) {
-        const why = describeError(err, pairing.pcName);
-        // With files the transport can fail before any network I/O (unreadable uri, bad part):
-        // show the raw reason instead of a misleading "can't reach the PC".
-        const raw = files.length && isBridgeError(err) && err.code === 'UNREACHABLE' ? ` (${err.message})` : '';
-        if (raw) console.warn('[hermes] upload failed', (err as Error).message, files.map((f) => f.uri));
-        update((s) => markOutbox(s, id, 'failed', files.length && raw ? `Upload failed${raw}` : why));
         if (isBridgeError(err) && err.unauthorized) fail(err);
+        const network = isBridgeError(err) && (err.code === 'UNREACHABLE' || err.code === 'TIMEOUT');
+        const files = item.attachments ?? [];
+        if (network && !files.length) return { ok: false, offline: true };
+        // With files the transport can fail before any network I/O (unreadable uri, bad part) and the
+        // cached copy may be gone after a restart: such a message is not re-queued blind, it asks.
+        if (network && files.length) {
+          const why = (err as Error).message;
+          console.warn('[hermes] upload failed', why, files.map((f) => f.uri));
+          return { ok: false, offline: false, error: `Upload failed (${why})` };
+        }
+        return { ok: false, offline: false, error: describeError(err, pairing.pcName) };
       }
     },
-    [client, update, pairing.pcName, fail],
+    [client, fail, pairing.pcName, voiceReplies],
   );
+
+  /**
+   * Deliver everything waiting, strictly in creation order. Runs on every `server.hello` and right
+   * after a send; the same `clientMessageId` rides every attempt, so a message the PC already took is
+   * dropped there instead of being doubled. Keeps draining while new messages arrive mid-pass.
+   */
+  const runFlush = useCallback(async () => {
+    if (!queueReady.current || !activeKeyRef.current) return;
+    if (flushing.current) {
+      flushAgain.current = true; // the running pass re-reads the queue before it ends
+      return;
+    }
+    flushing.current = true;
+    try {
+      do {
+        flushAgain.current = false;
+        const out = await flushQueue(mirrorRef.current.outbox, deliverItem, (id, state, error) =>
+          update((s) => markOutbox(s, id, state, error)),
+        );
+        // The PC went away in the middle: keep this message and everything after it, in order.
+        if (out.halted) break;
+      } while (flushAgain.current || mirrorRef.current.outbox.some((o) => o.state === 'queued'));
+    } finally {
+      flushing.current = false;
+    }
+  }, [deliverItem, update]);
+  flushRef.current = runFlush;
 
   const send = useCallback(
     async (target: SendTarget, text: string, attachments: Attachment[] = []) => {
@@ -550,31 +624,25 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       const id = newClientMessageId();
       const sessionId = target.sessionId ?? null;
       const chatId = sessionId ? null : (target.chatId ?? null);
-      update((s) => enqueue(s, { clientMessageId: id, chatId, sessionId, text: t, attachments }));
+      // Every send goes through the queue: the PC is away → it waits there («Ждёт ПК»), online → the
+      // flush delivers it now, behind anything that was typed earlier. One code path, one order.
+      update((s) => enqueue(s, { clientMessageId: id, chatId, sessionId, text: t, attachments, state: 'queued' }));
       // The switch rides every message: a chat the user turned voice on for speaks without the PC
       // having to remember anything, and turning it off silences the next turn.
-      await deliver({ sessionId, chatId }, t, id, attachments, voiceReplies);
+      if (connection === 'online') await runFlush();
     },
-    [update, deliver, voiceReplies],
+    [update, connection, runFlush],
   );
 
   const retry = useCallback(
     async (id: string) => {
       const item = mirrorRef.current.outbox.find((o) => o.clientMessageId === id);
       if (!item) return;
-      update((s) =>
-        enqueue(s, {
-          clientMessageId: id,
-          chatId: item.chatId,
-          sessionId: item.sessionId,
-          text: item.text,
-          attachments: item.attachments,
-        }),
-      );
-      // same id → Gateway drops it if the first try landed
-      await deliver({ sessionId: item.sessionId, chatId: item.chatId }, item.text, id, item.attachments ?? [], voiceReplies);
+      // Back in line; the flush reuses the same clientMessageId, so a message that did land is not doubled.
+      update((s) => markOutbox(s, id, 'queued'));
+      if (connection === 'online') await runFlush();
     },
-    [update, deliver, voiceReplies],
+    [update, connection, runFlush],
   );
 
   const discard = useCallback((id: string) => update((s) => dropOutbox(s, id)), [update]);
@@ -602,15 +670,26 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     [client, update],
   );
 
-  const connection: Connection = !pairing.token
-    ? 'unpaired'
-    : revoked
-      ? 'revoked'
-      : socketState === 'open'
-        ? 'online'
-        : socketState === 'closed'
-          ? 'offline'
-          : 'connecting';
+  // Persist the queue of the active PC. Skipped until the durable store has been read back: during
+  // start-up the mirror is empty and must not wipe what the previous run left behind.
+  useEffect(() => {
+    const key = activeKeyRef.current;
+    if (!queueReady.current || !key) return;
+    void saveMessageQueue(key, mirror.outbox).catch(() => undefined);
+  }, [mirror.outbox]);
+
+  // One flush per transition into "online": covers a hello that arrived before the queue was hydrated
+  // (start-up, hub switch) without retrying a dead PC in a hot loop.
+  const flushOnConnect = useRef<Connection | null>(null);
+  useEffect(() => {
+    if (connection !== 'online') {
+      flushOnConnect.current = connection;
+      return;
+    }
+    if (flushOnConnect.current === 'online') return;
+    flushOnConnect.current = 'online';
+    void flushRef.current();
+  }, [connection]);
 
   const value: BridgeApi = {
     ready,
