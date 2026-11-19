@@ -38,7 +38,11 @@ export const HermesSpeech = {
       return false;
     }
   },
-  /** Begin one utterance; partials stream in via `onPartial`. False when it could not start. */
+  /**
+   * Begin one utterance; partials stream in via `onPartial`. False when it could not start.
+   * `language` is a BCP-47 tag from Settings → Dictation (`stt.language`); `null` means the phone's
+   * own locale, which is also where the native side lands if the tag is not a real locale.
+   */
   start(language?: string | null): boolean {
     try {
       return native?.start(language ?? null) ?? false;

@@ -39,6 +39,8 @@ import { humanSize, MAX_ATTACHMENT_BYTES, pickFiles, pickPhotos, takePhoto, tota
 import { requestRecordingPermission } from '../audio/recording';
 import { holdMic } from '../audio/micLock';
 import { HermesSpeech } from '../../modules/hermes-speech';
+import { sttLanguageTag } from '../speech/language';
+import { useSttLanguage } from '../speech/useSttLanguage';
 import { draftKey, getDraft, setDraft as rememberDraft } from '../bridge/drafts';
 import type { Attachment, Message, ModelCatalog, SlashCommand } from '../bridge/types';
 import { Markdown } from '../components/Markdown';
@@ -217,6 +219,15 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   const [sendMode, setSendMode] = useState<SendMode>('queue');
   const [listening, setListening] = useState(false);
   const speechBase = useRef('');
+  /**
+   * Settings → Dictation → language. The choice lives in AsyncStorage, but a recognizer is opened
+   * from callbacks too (a silent utterance ends, the dialogue goes back to «слушаю»), and a callback
+   * must not read a value one render behind — so the tag is resolved through a ref at the moment the
+   * mic opens.
+   */
+  const { language: sttLanguage } = useSttLanguage();
+  const sttRef = useRef(sttLanguage);
+  sttRef.current = sttLanguage;
   // ── «Разговор»: hands-free dialogue. The reducer in src/chat/conversation.ts owns the phases; the
   // effects below only carry them out (open the mic, play the note, wait out the VAD pause).
   const [conv, setConv] = useState<ConversationState>(idleConversation);
@@ -287,7 +298,7 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
           setTimeout(() => {
             if (convRef.current.phase !== 'listening') return;
             micStartedAt.current = Date.now();
-            HermesSpeech.start();
+            HermesSpeech.start(sttLanguageTag(sttRef.current));
           }, 350);
         }
       }),
@@ -307,7 +318,7 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
       return;
     }
     speechBase.current = draft;
-    if (HermesSpeech.start()) setListening(true);
+    if (HermesSpeech.start(sttLanguageTag(sttRef.current))) setListening(true);
   }, [draft, listening]);
 
   // Stop dictation when leaving the screen.
@@ -469,7 +480,7 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
       }
       convHeard.current = false;
       micStartedAt.current = Date.now();
-      if (!HermesSpeech.start()) dispatchConv({ type: 'micFailed', reason: 'Микрофон не включился' });
+      if (!HermesSpeech.start(sttLanguageTag(sttRef.current))) dispatchConv({ type: 'micFailed', reason: 'Микрофон не включился' });
     };
     const t = setTimeout(() => void open(), micDelayMs(conv));
     return () => {

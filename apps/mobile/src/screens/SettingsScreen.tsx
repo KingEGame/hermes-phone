@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { SecurityCard } from '../components/SecurityCard';
 import { HubSwitcher, hubName } from '../components/HubSwitcher';
+import { SttLanguagePicker } from '../components/SttLanguagePicker';
 import { appVersion, useBridge } from '../bridge/BridgeProvider';
 import { HermesSpeech } from '../../modules/hermes-speech';
 import { HermesWidget } from '../../modules/hermes-widget';
@@ -202,6 +203,13 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
           <Text style={styles.buttonText}>Record a conversation</Text>
         </Pressable>
         <Text style={styles.note}>Press and hold to record; file is uploaded to the PC when done.</Text>
+      </View>
+
+      <Text style={styles.section}>Dictation</Text>
+      <View style={styles.card}>
+        <Row label="Available" value={HermesSpeech.isAvailable() ? 'Yes' : 'No'} />
+        <Row label="On-device" value={HermesSpeech.onDeviceAvailable() ? 'Yes' : 'No'} />
+        <SttLanguagePicker />
       </View>
 
       <Text style={styles.section}>Voice</Text>

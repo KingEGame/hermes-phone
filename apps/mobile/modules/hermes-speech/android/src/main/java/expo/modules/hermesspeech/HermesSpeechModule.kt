@@ -102,6 +102,20 @@ class HermesSpeechModule : Module() {
   }
 
   /**
+   * The BCP-47 tag for `EXTRA_LANGUAGE`. The setting sends `ru-RU`, `en-US` or null; anything else
+   * (a stale value, a locale this engine has never seen) must not reach the recognizer: an unknown
+   * tag parses to `und` and recognition then matches nothing, which looks like a broken mic. The
+   * phone's own locale is the honest fallback.
+   */
+  private fun recognizerTag(language: String?): String {
+    val requested = language?.trim().orEmpty()
+    val fallback = Locale.getDefault().toLanguageTag()
+    if (requested.isEmpty()) return fallback
+    val parsed = Locale.forLanguageTag(requested)
+    return if (parsed.language.isEmpty() || parsed.language == "und") fallback else requested
+  }
+
+  /**
    * Start one utterance. `offline` asks the engine to recognise on the phone itself — used by the
    * wake word, where the phrase must not leave the device. It is a preference: the service the user
    * installed decides, which is why the Settings warning says where recognition happens.
@@ -115,7 +129,7 @@ class HermesSpeechModule : Module() {
       emit("onError", mapOf("code" to -2, "message" to "permission"))
       return false
     }
-    val tag = (language ?: "").ifBlank { Locale.getDefault().toLanguageTag() }
+    val tag = recognizerTag(language)
     main.post {
       destroyRecognizer()
       val r = try {
