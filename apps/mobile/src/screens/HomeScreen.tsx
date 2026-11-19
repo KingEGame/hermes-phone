@@ -27,6 +27,7 @@ import {
   WifiOff,
 } from 'lucide-react-native';
 import { useBridge, type Connection } from '../bridge/BridgeProvider';
+import { describeError } from '../bridge/errors';
 import { sessionTitle } from '../bridge/format';
 import type { AddressKind } from '../bridge/network';
 import type { ApprovalRequest } from '../bridge/types';
@@ -66,6 +67,7 @@ export function HomeScreen({ navigation }: ScreenProps<'Home'>) {
   const live = bridge.connection === 'online';
   const [hubsOpen, setHubsOpen] = useState(false);
   const [creating, setCreating] = useState<'chat' | 'dictate' | null>(null);
+  const [chatError, setChatError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   // The dashboard ages on its own: when the soonest card dies the counters and «Вас ждут» must drop
@@ -99,11 +101,13 @@ export function HomeScreen({ navigation }: ScreenProps<'Home'>) {
   const startChat = useCallback(
     async (dictate: boolean) => {
       setCreating(dictate ? 'dictate' : 'chat');
+      setChatError(null);
       try {
         const chatId = await bridge.newChat();
         navigation.navigate('Chat', { chatId, title: 'Новый чат', dictate });
-      } catch {
-        /* the connection card / lastError shows why */
+      } catch (err) {
+        // The PC answered nothing (or refused): say why here, the screen has no other place for it.
+        setChatError(describeError(err, bridge.pairing.pcName));
       } finally {
         setCreating(null);
       }
@@ -255,6 +259,8 @@ export function HomeScreen({ navigation }: ScreenProps<'Home'>) {
             testID="home-projects"
           />
         </View>
+
+        {chatError ? <Text style={styles.errorLine}>{chatError}</Text> : null}
 
         {/* ── «Продолжить»: the three chats the user was just in ── */}
         {chats.length ? (
@@ -531,6 +537,7 @@ const styles = StyleSheet.create({
   ribbon: { gap: spacing.xs, paddingRight: spacing.md },
 
   fresh: { fontSize: type.meta, color: colors.muted, paddingHorizontal: spacing.md },
+  errorLine: { fontSize: type.meta, color: colors.dangerText, paddingHorizontal: spacing.md },
 
   offlineCard: {
     marginHorizontal: spacing.md,
