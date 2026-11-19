@@ -274,14 +274,15 @@ async function main() {
   );
   const runCard = kb.items.find((t) => t.id === 't_e2e_run');
   check(
-    'kanban card carries status, assignee, priority, updated and link counts',
+    'kanban card carries status, assignee, priority, updated and link/comment counts',
     !!runCard
       && runCard.status === 'running'
       && runCard.assignee === 'mate-dev'
       && runCard.priority === 50
       && !!runCard.updated_at
       && runCard.parent_count === 1
-      && runCard.child_count === 1,
+      && runCard.child_count === 1
+      && runCard.comment_count === 0,
     JSON.stringify({ updated: runCard?.updated_at, p: runCard?.parent_count, c: runCard?.child_count }),
   );
   check('archived cards stay off the board', !kb.items.some((t) => t.id === 't_e2e_arch'));
@@ -306,8 +307,9 @@ async function main() {
   check('task detail carries the last run summary', detail.last_run?.summary === 'Shipped the thing', detail.last_run?.outcome ?? 'none');
   check(
     'task detail carries the comment timeline in order',
-    detail.comments.map((c) => c.body).join('|') === 'first comment|second comment',
-    detail.comments.length + ' comments',
+    detail.comments.map((c) => c.body).join('|') === 'first comment|second comment'
+      && detail.task.comment_count === 2,
+    `${detail.comments.length} comments / ${detail.task.comment_count} counted`,
   );
   check('task detail links the parent card', detail.parents[0]?.id === 't_e2e_run', detail.parents.map((p) => p.id).join(','));
   const ghostTask = await client

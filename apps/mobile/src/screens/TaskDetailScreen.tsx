@@ -11,7 +11,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useBridge } from '../bridge/BridgeProvider';
 import { describeError } from '../bridge/errors';
 import type { KanbanTaskDetail } from '../bridge/types';
-import { linksLabel, priorityLabel, statusLabel, statusTone, updatedLabel, type KanbanTone } from '../kanban/format';
+import { linksLabel, priorityLabel, priorityTone, statusLabel, statusTone, updatedLabel, type KanbanTone, type PriorityTone } from '../kanban/format';
 import type { ScreenProps } from '../navigation/types';
 import { colors, radii, spacing, type, weight } from '../theme';
 
@@ -21,6 +21,12 @@ const TONE: Record<KanbanTone, { bg: string; fg: string }> = {
   attention: { bg: colors.warnSoft, fg: colors.warnText },
   done: { bg: colors.successSoft, fg: colors.successText },
   neutral: { bg: colors.surfaceMuted, fg: colors.muted },
+};
+
+const PRIORITY_FG: Record<PriorityTone, string> = {
+  high: colors.dangerText,
+  medium: colors.warnText,
+  low: colors.muted,
 };
 
 export function TaskDetailScreen({ navigation, route }: ScreenProps<'TaskDetail'>) {
@@ -56,6 +62,7 @@ export function TaskDetailScreen({ navigation, route }: ScreenProps<'TaskDetail'
   const task = detail?.task;
   const tone = TONE[statusTone(task?.status ?? '')];
   const priority = task ? priorityLabel(task.priority) : null;
+  const priorityColor = priority ? PRIORITY_FG[priorityTone(task?.priority) ?? 'low'] : colors.muted;
   const links = task ? linksLabel(task) : null;
 
   const openTask = (id: string, title?: string) => {
@@ -99,7 +106,7 @@ export function TaskDetailScreen({ navigation, route }: ScreenProps<'TaskDetail'
                 <View style={[styles.badge, { backgroundColor: tone.bg }]} testID="kanban-task-status">
                   <Text style={[styles.badgeText, { color: tone.fg }]}>{statusLabel(task.status)}</Text>
                 </View>
-                {priority ? <Text style={styles.priority}>{priority}</Text> : null}
+                {priority ? <Text style={[styles.priority, { color: priorityColor }]}>{priority}</Text> : null}
               </View>
               <Text style={styles.title} testID="kanban-task-title">
                 {task.title}
@@ -171,7 +178,9 @@ export function TaskDetailScreen({ navigation, route }: ScreenProps<'TaskDetail'
             ) : null}
 
             <View style={styles.card} testID="kanban-task-timeline">
-              <Text style={styles.section}>Comments</Text>
+              <Text style={styles.section}>
+                {task.comment_count ? `Comments (${task.comment_count})` : 'Comments'}
+              </Text>
               {detail.comments.length === 0 ? (
                 <Text style={styles.metaMuted}>No comments on this card.</Text>
               ) : (

@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   STATUS_ORDER,
+  commentsLabel,
   groupByStatus,
   linksLabel,
   priorityLabel,
+  priorityTone,
   statusLabel,
   statusTone,
   totalCards,
@@ -24,6 +26,7 @@ const task = (over: Partial<KanbanTask> = {}): KanbanTask => ({
   updated_at: '2026-11-19T09:00:00-05:00',
   parent_count: 1,
   child_count: 2,
+  comment_count: 3,
   ...over,
 });
 
@@ -79,6 +82,25 @@ describe('card details', () => {
     assert.equal(priorityLabel(50), 'P50');
     assert.equal(priorityLabel(0), null);
     assert.equal(priorityLabel(null), null);
+  });
+
+  it('a high-ranked card reads loud, a regular one calm, an unranked one not at all', () => {
+    assert.equal(priorityTone(95), 'high');
+    assert.equal(priorityTone(90), 'high');
+    assert.equal(priorityTone(89), 'medium');
+    assert.equal(priorityTone(50), 'medium');
+    assert.equal(priorityTone(49), 'low');
+    assert.equal(priorityTone(0), null);
+    assert.equal(priorityTone(null), null);
+    assert.equal(priorityTone(Number.NaN), null);
+  });
+
+  it('the comment counter reads in the card’s own words and hides an empty thread', () => {
+    assert.equal(commentsLabel(3), '3 comments');
+    assert.equal(commentsLabel(1), '1 comment');
+    assert.equal(commentsLabel(0), null);
+    assert.equal(commentsLabel(null), null);
+    assert.equal(commentsLabel(Number.NaN), null);
   });
 
   it('the update distance comes from the PC stamp', () => {

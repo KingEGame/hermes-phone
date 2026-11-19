@@ -95,6 +95,27 @@ export function priorityLabel(priority: number | null | undefined): string | nul
   return Number.isFinite(value) && value > 0 ? `P${value}` : null;
 }
 
+export type PriorityTone = 'high' | 'medium' | 'low';
+
+/**
+ * How loud a priority badge is. Thresholds follow the dispatcher's own use of the field (a card
+ * ranked 90+ is pulled before everything else; 50 is the ordinary "next" slot); 0 means unranked.
+ */
+export function priorityTone(priority: number | null | undefined): PriorityTone | null {
+  const value = Number(priority ?? 0);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  if (value >= 90) return 'high';
+  if (value >= 50) return 'medium';
+  return 'low';
+}
+
+/** "3 comments", or null when the card has no thread yet. */
+export function commentsLabel(count: number | null | undefined): string | null {
+  const raw = Number(count ?? 0);
+  const n = Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+  return n ? `${n} ${n === 1 ? 'comment' : 'comments'}` : null;
+}
+
 /** "just now" / "3h ago" / "" — the PC's stamp turned into a distance, never a recomputed time. */
 export function updatedLabel(iso: string | null | undefined, now = Date.now()): string {
   const rel = relativeTime(iso, now);

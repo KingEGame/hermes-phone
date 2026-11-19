@@ -5,9 +5,9 @@ dispatcher and by ``hermes kanban``. This module only ever READS it: every conne
 with ``mode=ro`` (plus ``PRAGMA query_only``), so a phone request can never claim, complete, comment
 on or reassign a card. Actions stay on the PC, exactly like the rest of the bridge.
 
-What the phone gets is the card list per status (id/title/status/assignee/priority/updated_at and
-parent/child counts) and, for one card, its title, body, the last run's summary and the comment
-timeline — enough to follow work without being able to change it.
+What the phone gets is the card list per status (id/title/status/assignee/priority/updated_at,
+parent/child and comment counts) and, for one card, its title, body, the last run's summary and
+the comment timeline — enough to follow work without being able to change it.
 
 Degradation rule: a board whose schema is broken (older/foreign file, half-written db) reads as an
 EMPTY list, not a 500 — the phone asks for a glance, and a broken board must not take the screen
@@ -214,6 +214,7 @@ def _task_fields(row: sqlite3.Row) -> dict[str, Any]:
         "updated_at": _updated_at(row),
         "parent_count": _int(row["parent_count"]),
         "child_count": _int(row["child_count"]),
+        "comment_count": _int(row["comment_count"]),
     }
 
 
@@ -221,6 +222,7 @@ _TASK_COLUMNS = """
     t.id, t.title, t.status, t.assignee, t.priority, t.created_at, t.started_at, t.completed_at,
     (SELECT COUNT(*) FROM task_links l WHERE l.child_id = t.id)  AS parent_count,
     (SELECT COUNT(*) FROM task_links l WHERE l.parent_id = t.id) AS child_count,
+    (SELECT COUNT(*) FROM task_comments c WHERE c.task_id = t.id) AS comment_count,
     (SELECT MAX(e.created_at) FROM task_events e WHERE e.task_id = t.id) AS event_at
 """
 

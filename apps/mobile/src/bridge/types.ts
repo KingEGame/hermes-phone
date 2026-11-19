@@ -367,6 +367,8 @@ export interface KanbanTask {
   updated_at: string | null;
   parent_count: number;
   child_count: number;
+  /** Comments on the card's thread — the number the card badge shows. */
+  comment_count: number;
 }
 
 export interface KanbanPage {

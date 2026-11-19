@@ -825,7 +825,8 @@ async def main() -> int:
             check("kanban card carries status/assignee/priority/updated/counts",
                   run_card.get("status") == "running" and run_card.get("assignee") == "mate-dev"
                   and run_card.get("priority") == 60 and run_card.get("updated_at")
-                  and run_card.get("parent_count") == 1 and run_card.get("child_count") == 1, str(run_card))
+                  and run_card.get("parent_count") == 1 and run_card.get("child_count") == 1
+                  and run_card.get("comment_count") == 0, str(run_card))
             check("kanban hides archived cards", "t_smoke_arch" not in cards, str(sorted(cards)))
             kanban_arch = await (await http.get(f"{base}/v1/kanban", headers=H,
                                                 params={"status": "archived"})).json()
@@ -847,7 +848,8 @@ async def main() -> int:
                   detail["task"]["title"] == "Done card" and detail["task"]["body"] == "Body from the PC."
                   and detail["last_run"]["summary"] == "Shipped it", str(detail.get("last_run")))
             check("card detail carries the comment timeline in order",
-                  [c["body"] for c in detail["comments"]] == ["first", "second"],
+                  [c["body"] for c in detail["comments"]] == ["first", "second"]
+                  and detail["task"]["comment_count"] == 2,
                   str([c["body"] for c in detail["comments"]]))
             check("card detail links its parent", [p["id"] for p in detail["parents"]] == ["t_smoke_run"],
                   str(detail["parents"]))

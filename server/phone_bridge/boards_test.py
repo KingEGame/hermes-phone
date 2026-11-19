@@ -136,12 +136,12 @@ class BoardTest(unittest.TestCase):
         self.assertEqual([t["id"] for t in page["items"]], ["t_ccc333", "t_aaa111", "t_bbb222"])
         card = page["items"][1]
         self.assertEqual(set(card), {"id", "title", "status", "assignee", "priority", "created_at",
-                                     "updated_at", "parent_count", "child_count"})
+                                     "updated_at", "parent_count", "child_count", "comment_count"})
         self.assertEqual(card["title"], "Read-only kanban")
         self.assertEqual(card["status"], "running")
         self.assertEqual(card["assignee"], "mate-dev")
         self.assertEqual(card["priority"], 50)
-        self.assertEqual((card["parent_count"], card["child_count"]), (1, 2))
+        self.assertEqual((card["parent_count"], card["child_count"], card["comment_count"]), (1, 2, 3))
 
     def test_updated_at_is_the_newest_audit_stamp(self):
         page = phone_boards.read_board(board="alpha")
@@ -197,6 +197,7 @@ class BoardTest(unittest.TestCase):
         detail = phone_boards.read_task(None, "alpha", "t_ccc333")
         self.assertEqual(detail["task"]["id"], "t_ccc333")
         self.assertEqual(detail["task"]["body"], "body of t_ccc333")
+        self.assertEqual(detail["task"]["comment_count"], 0)
         self.assertFalse(detail["task"]["body_truncated"])
         self.assertEqual(detail["last_run"]["summary"], "fresh summary")
         self.assertEqual(detail["last_run"]["outcome"], "completed")
@@ -206,6 +207,7 @@ class BoardTest(unittest.TestCase):
 
     def test_detail_links_and_comment_order(self):
         detail = phone_boards.read_task(None, "alpha", "t_aaa111")
+        self.assertEqual(detail["task"]["comment_count"], 3)
         self.assertEqual([p["id"] for p in detail["parents"]], ["t_bbb222"])
         self.assertEqual([c["id"] for c in detail["children"]], ["t_ccc333", "t_ddd444"])
         self.assertEqual([c["body"] for c in detail["comments"]], ["first", "second", "y" * phone_boards.COMMENT_CHARS])
