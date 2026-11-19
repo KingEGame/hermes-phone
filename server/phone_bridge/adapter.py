@@ -58,12 +58,14 @@ try:
     from . import approvals as phone_approvals
     from . import artifacts as phone_artifacts
     from . import catalog as command_catalog
+    from . import cronjobs as phone_cronjobs
     from . import display as message_display
     from . import search as phone_search
 except ImportError:  # loaded as a top-level module (tests)
     import approvals as phone_approvals  # type: ignore[no-redef]
     import artifacts as phone_artifacts  # type: ignore[no-redef]
     import catalog as command_catalog  # type: ignore[no-redef]
+    import cronjobs as phone_cronjobs  # type: ignore[no-redef]
     import display as message_display  # type: ignore[no-redef]
     import search as phone_search  # type: ignore[no-redef]
 
@@ -644,6 +646,7 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         self._host = str(extra.get("host") or _secret("PHONE_BRIDGE_HOST", "") or "0.0.0.0")
         self._port = int(extra.get("port") or _secret("PHONE_BRIDGE_PORT", "") or DEFAULT_PORT)
         home = _hermes_home()
+        self._home = home          # cron jobs (and the CLI that controls them) resolve from here
         db = extra.get("db_path") or str(home / "state.db")
         self._state = StateReader(Path(db))
         self._bridge_home = home / "phone_bridge"
@@ -706,6 +709,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_get("/v1/pending", self._h_pending)
             r.add_post("/v1/approvals/{aid}", self._h_resolve_approval)
             r.add_get("/v1/search", self._h_search)
+            r.add_get("/v1/cron", self._h_cron)
+            r.add_post("/v1/cron/{jid}/{action}", self._h_cron_action)
             r.add_get("/v1/sessions", self._h_sessions)
             r.add_get("/v1/sessions/{sid}", self._h_session)
             r.add_get("/v1/sessions/{sid}/messages", self._h_messages)
@@ -1526,6 +1531,43 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             if len(items) >= limit:
                 break
         return web.json_response({"items": items, "q": query})
+
+    async def _h_cron(self, request: "web.Request") -> "web.Response":
+        """Scheduled jobs on this PC (``GET /v1/cron``), read-only.
+
+        The rows come straight out of the scheduler's own ``cron/jobs.json``; the bridge never
+        writes it (see ``cronjobs.py`` for why the CLI below is the only safe door).
+        """
+        try:
+            items = await asyncio.to_thread(phone_cronjobs.read_jobs, self._home)
+        except phone_cronjobs.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        return web.json_response({"items": items})
+
+    async def _h_cron_action(self, request: "web.Request") -> "web.Response":
+        """Pause / resume / run one job by executing ``hermes cron <action> <id>`` on the PC.
+
+        Never edits jobs.json: the running scheduler owns that file and rewrites it wholesale, so
+        only its CLI can change a job without being clobbered or racing a tick (``cronjobs.py`` has the
+        full rationale). ``ok`` is the CLI's exit code; ``stdout_tail`` is its own sentence, which
+        the phone shows verbatim ("Failed to pause job: … not found").
+        """
+        action = str(request.match_info.get("action") or "").strip().lower()
+        jid = str(request.match_info.get("jid") or "").strip()
+        if action not in phone_cronjobs.ACTIONS:
+            return self._err(400, "VALIDATION_ERROR", f"action must be one of {', '.join(phone_cronjobs.ACTIONS)}")
+        if not phone_cronjobs.valid_job_id(jid):
+            return self._err(400, "VALIDATION_ERROR", "job id looks wrong")
+        try:
+            jobs = await asyncio.to_thread(phone_cronjobs.read_jobs, self._home)
+            if not any(j["id"] == jid for j in jobs):
+                return self._err(404, "CRON_JOB_NOT_FOUND", "no such scheduled job on the PC")
+            res = await phone_cronjobs.run_action(action, jid, home=self._home)
+        except phone_cronjobs.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        if not res["ok"]:
+            logger.warning("[phone] cron %s %s: %s", action, jid, (res["stdout_tail"] or "")[-300:])
+        return web.json_response({**res, "id": jid, "action": action})
 
     async def _h_chat_session(self, request: "web.Request") -> "web.Response":
         sid = await asyncio.to_thread(self._state.find_phone_session, request.match_info["chat_id"])

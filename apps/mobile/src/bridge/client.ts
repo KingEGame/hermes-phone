@@ -4,6 +4,9 @@
 import type {
   ApprovalRequest,
   Attachment,
+  CronAction,
+  CronActionResponse,
+  CronJobsPage,
   Health,
   ModelCatalog,
   Project,
@@ -269,6 +272,23 @@ export class BridgeClient {
   /** Which Hermes session a phone chat turned into (null until the agent picked it up). */
   chatSession(chatId: string): Promise<{ chatId: string; sessionId: string | null }> {
     return this.request('GET', `/v1/chats/${encodeURIComponent(chatId)}/session`);
+  }
+
+  /**
+   * Scheduled jobs on the PC (`GET /v1/cron`) — read straight from the gateway's own job store.
+   * Read-only: pausing/resuming goes through `cronAction`, never through this view.
+   */
+  cron(): Promise<CronJobsPage> {
+    return this.request('GET', '/v1/cron');
+  }
+
+  /**
+   * Pause / resume / run one job: the PC executes its own `hermes cron <action> <id>`, so the
+   * running scheduler (not the phone, not the bridge) owns the change. `ok` is the CLI's exit code;
+   * `stdout_tail` carries its sentence, which is worth showing when the tap was refused.
+   */
+  cronAction(id: string, action: CronAction): Promise<CronActionResponse> {
+    return this.request('POST', `/v1/cron/${encodeURIComponent(id)}/${action}`);
   }
 
   /** Slash-command catalog from the gateway's own registry (desktop composer parity). */

@@ -516,6 +516,76 @@ async def main() -> int:
             art_anon = await http.get(f"{base}/v1/artifact", params={"path": str(notes)})
             check("artifact requires a paired device", art_anon.status == 401, str(art_anon.status))
 
+            # ---- cron (АВТОМАТИЗАЦИЯ): read-only jobs view + pause/resume/run via the gateway CLI ----
+            # PHONE_BRIDGE_CRON_PATH points at a temp fixture (the real ~/.hermes/cron/jobs.json is never
+            # read); PHONE_BRIDGE_HERMES_BIN points at a stub so no real job is paused or fired.
+            cron_dir = tmp / "cron"
+            cron_dir.mkdir()
+            cron_file = cron_dir / "jobs.json"
+            cron_file.write_text(json.dumps({"jobs": [
+                {"id": "e2e-backup", "name": "nightly backup", "script": "backup.sh", "no_agent": True,
+                 "prompt": "SECRET PROMPT", "deliver": "discord",
+                 "schedule": {"kind": "cron", "expr": "0 3 * * *", "display": "every day at 3:00am"},
+                 "schedule_display": "every day at 3:00am", "repeat": {"times": None, "completed": 7},
+                 "enabled": True, "paused_at": None, "next_run_at": "2026-11-20T03:00:00-05:00",
+                 "last_run_at": "2026-11-19T03:00:05-05:00", "last_status": "ok"},
+                {"id": "e2e-paused", "name": "paused job", "script": None, "no_agent": False,
+                 "schedule": "0 9 * * *", "schedule_display": "0 9 * * *", "repeat": 1,
+                 "enabled": False, "paused_at": "2026-11-18T09:00:00-05:00", "next_run_at": None,
+                 "last_run_at": None, "last_status": None},
+            ]}), "utf-8")
+            os.environ["PHONE_BRIDGE_CRON_PATH"] = str(cron_file)
+            calls = tmp / "hermes-calls.log"
+            stub = tmp / "hermes-stub"
+            stub.write_text(f"#!/bin/sh\necho \"$@\" >> {calls}\necho \"Job done: $*\"\n", "utf-8")
+            os.chmod(stub, 0o755)
+            os.environ["PHONE_BRIDGE_HERMES_BIN"] = str(stub)
+
+            cron_anon = await http.get(f"{base}/v1/cron")
+            check("cron requires a paired device", cron_anon.status == 401, str(cron_anon.status))
+            cron_res = await (await http.get(f"{base}/v1/cron", headers=H)).json()
+            cron_items = {j["id"]: j for j in cron_res["items"]}
+            check("cron lists the scheduler's own jobs", set(cron_items) == {"e2e-backup", "e2e-paused"},
+                  str(sorted(cron_items)))
+            backup = cron_items["e2e-backup"]
+            check("cron row carries schedule/next/last/repeat",
+                  backup["schedule_display"] == "every day at 3:00am"
+                  and backup["schedule"]["expr"] == "0 3 * * *"
+                  and backup["next_run_at"] == "2026-11-20T03:00:00-05:00"
+                  and backup["last_run_at"] == "2026-11-19T03:00:05-05:00"
+                  and backup["last_status"] == "ok" and backup["repeat"] == {"times": None, "completed": 7}
+                  and backup["no_agent"] is True and backup["script"] == "backup.sh", str(backup))
+            check("cron prompt/delivery plumbing stays on the PC",
+                  "SECRET PROMPT" not in json.dumps(cron_res) and "deliver" not in json.dumps(cron_res))
+            check("a paused job reads as paused",
+                  cron_items["e2e-paused"]["enabled"] is False and cron_items["e2e-paused"]["paused_at"],
+                  str(cron_items["e2e-paused"]["paused_at"]))
+            cron_before = cron_file.read_bytes()
+            paused = await (await http.post(f"{base}/v1/cron/e2e-backup/pause", headers=H)).json()
+            check("pause runs the gateway CLI, not the file",
+                  paused["ok"] is True and calls.read_text().strip() == "cron pause e2e-backup",
+                  calls.read_text().strip())
+            check("pause left jobs.json byte-for-byte alone", cron_file.read_bytes() == cron_before)
+            resumed = await (await http.post(f"{base}/v1/cron/e2e-paused/resume", headers=H)).json()
+            check("resume passes the action word through",
+                  resumed["ok"] is True and calls.read_text().splitlines()[-1] == "cron resume e2e-paused",
+                  calls.read_text().splitlines()[-1])
+            bad_verb = await http.post(f"{base}/v1/cron/e2e-backup/delete", headers=H)
+            check("unknown cron action -> 400", bad_verb.status == 400, str(bad_verb.status))
+            ghost = await http.post(f"{base}/v1/cron/ghost-job/resume", headers=H)
+            check("unknown job -> 404", ghost.status == 404, str(ghost.status))
+            flag = await http.post(f"{base}/v1/cron/--help/pause", headers=H)
+            check("a job id that looks like a flag -> 400", flag.status == 400, str(flag.status))
+            stub_fail = tmp / "hermes-fail"
+            stub_fail.write_text("#!/bin/sh\necho \"Failed to pause job: Job with ID or name 'x' not found.\"\nexit 1\n",
+                                 "utf-8")
+            os.chmod(stub_fail, 0o755)
+            os.environ["PHONE_BRIDGE_HERMES_BIN"] = str(stub_fail)
+            refused = await (await http.post(f"{base}/v1/cron/e2e-backup/pause", headers=H)).json()
+            check("a CLI refusal comes back as ok=false with its own words",
+                  refused["ok"] is False and "not found" in refused["stdout_tail"], refused["stdout_tail"])
+            os.environ["PHONE_BRIDGE_HERMES_BIN"] = str(stub)
+
             empty = await http.post(f"{base}/v1/chats/{chat}/messages", headers=H, json={"text": " "})
             check("empty message rejected", empty.status == 400, str(empty.status))
             dup = await (await http.post(f"{base}/v1/chats/{chat}/messages", headers=H,

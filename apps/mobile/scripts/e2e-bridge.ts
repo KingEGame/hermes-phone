@@ -6,6 +6,7 @@ import { BridgeClient, newClientMessageId } from '../src/bridge/client';
 import { applyEvent, emptyMirror, enqueue, markOutbox, setMessages, setSessions, type MirrorState } from '../src/bridge/mirror';
 import { BridgeSocket } from '../src/bridge/socket';
 import { buildTranscript } from '../src/bridge/format';
+import type { CronAction } from '../src/bridge/types';
 
 const [baseUrl, pairId, code] = process.argv.slice(2);
 let failed = 0;
@@ -202,6 +203,32 @@ async function main() {
       .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
     check('unknown reasoning level refused', typo === 'VALIDATION_ERROR:400', typo);
   }
+
+  // Automation: the jobs list is the PC scheduler's own store, and the buttons run its CLI.
+  const cron = await client.cron();
+  const cronJob = cron.items.find((j) => j.id === 'e2e-backup');
+  check('cron lists the PC scheduler jobs', cron.items.length === 2 && !!cronJob, `${cron.items.length} jobs`);
+  check(
+    'cron row carries schedule, next run and last verdict',
+    cronJob?.schedule_display === 'every day at 3:00am'
+      && cronJob.next_run_at === '2026-11-20T03:00:00-05:00'
+      && cronJob.last_status === 'ok'
+      && cronJob.repeat?.completed === 7,
+    cronJob?.schedule_display,
+  );
+  check('a paused job reads as paused', cron.items.find((j) => j.id === 'e2e-paused')?.enabled === false);
+  const paused = await client.cronAction('e2e-backup', 'pause');
+  check('pause runs the PC CLI, not the file', paused.ok && paused.stdout_tail.includes('pause e2e-backup'), paused.stdout_tail);
+  const resumed = await client.cronAction('e2e-paused', 'resume');
+  check('resume runs the PC CLI', resumed.ok && resumed.stdout_tail.includes('resume e2e-paused'), resumed.stdout_tail);
+  const badVerb = await client
+    .cronAction('e2e-backup', 'delete' as CronAction)
+    .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
+  check('unknown cron action refused', badVerb === 'VALIDATION_ERROR:400', badVerb);
+  const ghost = await client
+    .cronAction('ghost-job', 'resume')
+    .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
+  check('unknown cron job refused', ghost === 'CRON_JOB_NOT_FOUND:404', ghost);
 
   const bad = new BridgeClient({ baseUrl: baseUrl!, token: 'nope' });
   void pair; // code pairing token stays valid alongside the one-tap one

@@ -211,6 +211,44 @@ export interface SearchResponse {
   q: string;
 }
 
+/**
+ * One scheduled job on the PC (`GET /v1/cron`) — the gateway scheduler's own row, trimmed to what
+ * the automation screen shows. Prompts, delivery targets and origin chat ids stay on the PC.
+ */
+export interface CronJob {
+  id: string;
+  name: string;
+  /** Human schedule ("every day at 3:00am") or the raw cron expression when there is no display. */
+  schedule_display: string;
+  schedule: { kind?: string; expr?: string; display?: string } | null;
+  /** ISO-8601 with the PC's offset; null when the job will not run again (paused, one-shot done). */
+  next_run_at: string | null;
+  enabled: boolean;
+  paused_at: string | null;
+  last_run_at: string | null;
+  /** The scheduler's own verdict on the last run: ok | error | delivery_failed | … */
+  last_status: string | null;
+  repeat: { times: number | null; completed: number } | null;
+  script: string | null;
+  no_agent: boolean;
+}
+
+export type CronAction = 'pause' | 'resume' | 'run';
+
+/** What `hermes cron <action> <id>` said on the PC; `ok` is its exit code. */
+export interface CronActionResponse {
+  ok: boolean;
+  stdout_tail: string;
+  code: number | null;
+  timedOut: boolean;
+  id: string;
+  action: CronAction;
+}
+
+export interface CronJobsPage {
+  items: CronJob[];
+}
+
 export interface PairCompleteRequest {
   code: string;
   pairId?: string;

@@ -61,6 +61,17 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
         </Pressable>
       </View>
 
+      <Text style={styles.section}>Automation</Text>
+      <View style={styles.card}>
+        <Pressable style={styles.button} onPress={() => navigation.navigate('Cron')} testID="open-cron">
+          <Text style={styles.buttonText}>Scheduled jobs</Text>
+        </Pressable>
+        <Text style={styles.note}>
+          Cron jobs on this PC: what is scheduled, when it runs next, and pause / resume / run — the PC's own
+          scheduler does the work.
+        </Text>
+      </View>
+
       <Text style={styles.section}>Audio recording</Text>
       <View style={styles.card}>
         <Pressable style={styles.button} onPress={() => navigation.navigate('Record')}>

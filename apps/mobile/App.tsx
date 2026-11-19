@@ -8,6 +8,7 @@ import { BridgeProvider, useBridge } from './src/bridge/BridgeProvider';
 import { LockGate } from './src/components/LockGate';
 import type { RootStackParamList } from './src/navigation/types';
 import { ChatScreen } from './src/screens/ChatScreen';
+import { CronScreen } from './src/screens/CronScreen';
 import { MateScreen } from './src/screens/MateScreen';
 import { PairScreen } from './src/screens/PairScreen';
 import { ProjectScreen } from './src/screens/ProjectScreen';
@@ -32,6 +33,7 @@ const linking: LinkingOptions<RootStackParamList> = {
       Project: 'project/:slug',
       Chat: 'session/:sessionId',
       Settings: 'settings',
+      Cron: 'cron',
     },
   },
 };
@@ -76,6 +78,7 @@ function Root() {
           <Stack.Screen name="Project" component={ProjectScreen} options={{ title: 'Project' }} />
           <Stack.Screen name="Chat" component={ChatScreen} options={{ title: 'Chat' }} />
           <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
+          <Stack.Screen name="Cron" component={CronScreen} options={{ title: 'Automation' }} />
           <Stack.Screen name="Mate" component={MateScreen} options={{ headerShown: false, animation: 'fade' }} />
           <Stack.Screen name="Record" component={RecordConversationScreen} options={{ title: 'Record conversation' }} />
         </Stack.Navigator>

@@ -17,6 +17,26 @@ _dst.execute("PRAGMA journal_mode=WAL"); _dst.execute("DELETE FROM session_turn_
 sys.path.insert(0, os.path.expanduser("~/.hermes/hermes-agent"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # this checkout's server/
 
+# Cron: the bridge reads the scheduler's own <hermes home>/cron/jobs.json (here: the temp HERMES_HOME)
+# and controls jobs by running `hermes cron <action> <id>`. A fixture + a stub CLI keep the E2E from
+# touching, pausing or firing any real job on this PC.
+(TMP / "cron").mkdir(exist_ok=True)
+(TMP / "cron" / "jobs.json").write_text(json.dumps({"jobs": [
+    {"id": "e2e-backup", "name": "nightly backup", "script": "backup.sh", "no_agent": True,
+     "schedule": {"kind": "cron", "expr": "0 3 * * *", "display": "every day at 3:00am"},
+     "schedule_display": "every day at 3:00am", "repeat": {"times": None, "completed": 7},
+     "enabled": True, "paused_at": None, "next_run_at": "2026-11-20T03:00:00-05:00",
+     "last_run_at": "2026-11-19T03:00:05-05:00", "last_status": "ok"},
+    {"id": "e2e-paused", "name": "paused job", "script": None, "no_agent": False,
+     "schedule": "0 9 * * *", "schedule_display": "0 9 * * *", "repeat": 1, "enabled": False,
+     "paused_at": "2026-11-18T09:00:00-05:00", "next_run_at": None, "last_run_at": None,
+     "last_status": None},
+]}), "utf-8")
+_stub = TMP / "hermes-stub"
+_stub.write_text('#!/bin/sh\necho "Job $2 $3: ok"\n', "utf-8")
+_stub.chmod(0o755)
+os.environ["PHONE_BRIDGE_HERMES_BIN"] = str(_stub)
+
 from gateway.config import GatewayConfig, PlatformConfig
 from gateway.platform_registry import PlatformEntry, platform_registry
 from gateway.session import AsyncSessionStore, SessionStore
