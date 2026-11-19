@@ -172,6 +172,32 @@ describe('client', () => {
     assert.equal(r.sessionId, 'd 1');
   });
 
+  it('writes the picked theme with themeId and returns the PC state', async () => {
+    const seen: { url?: string; init?: RequestInit } = {};
+    const c = new BridgeClient({
+      baseUrl: 'http://pc:8097',
+      token: 'tok',
+      fetchImpl: fakeFetch(200, { ok: true, current: 'mono', themeId: 'mono', updatedAt: '2026-11-19T22:00:00Z' }, seen) as typeof fetch,
+    });
+    const r = await c.setTheme('mono');
+    assert.equal(seen.url, 'https://pc:8097/v1/theme');
+    assert.equal(seen.init!.method, 'POST');
+    assert.deepEqual(JSON.parse(String(seen.init!.body)), { themeId: 'mono' });
+    assert.equal(r.current, 'mono');
+  });
+
+  it('surfaces a refused theme write with the PC code (409 keeps its text)', async () => {
+    const c = new BridgeClient({
+      baseUrl: 'http://pc:8097',
+      token: 'tok',
+      fetchImpl: fakeFetch(409, { error: { code: 'THEME_WRITE_FAILED', message: 'config.yaml is read-only' } }) as typeof fetch,
+    });
+    const err = await c.setTheme('mono').then(() => null, (e) => e);
+    assert.equal(err?.status, 409);
+    assert.equal(err?.code, 'THEME_WRITE_FAILED');
+    assert.match(String(err?.message), /read-only/);
+  });
+
   it('searches every session through /v1/search with the query in the URL', async () => {
     const seen: { url?: string; init?: RequestInit } = {};
     const c = new BridgeClient({
@@ -253,6 +279,67 @@ describe('client', () => {
       big.artifactText('/home/u/big.txt'),
       (e: unknown) => e instanceof BridgeError && e.status === 413 && e.code === 'TOO_LARGE',
     );
+  });
+});
+
+describe('board requests', () => {
+  const fakeFetch =
+    (status: number, body: unknown, seen?: { url?: string; init?: RequestInit }) =>
+    async (url: unknown, init?: RequestInit) => {
+      if (seen) Object.assign(seen, { url: String(url), init });
+      return new Response(JSON.stringify(body), { status });
+    };
+  /** A fetch that only ever answers by being aborted — the shape of a request the screen drops. */
+  const hangingFetch = () =>
+    ((_u: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+      })) as unknown as typeof fetch;
+
+  it('carries the board in the query and needs no signal', async () => {
+    const seen: { url?: string } = {};
+    const c = new BridgeClient({
+      baseUrl: 'http://pc:8097',
+      token: 't',
+      fetchImpl: fakeFetch(
+        200,
+        { boards: [], board: 'hermes-phone', items: [], counts: {}, columns: [] },
+        seen,
+      ) as typeof fetch,
+    });
+    const page = await c.kanban({ board: 'hermes-phone' });
+    assert.equal(page.board, 'hermes-phone');
+    assert.equal(new URL(seen.url!).pathname, '/v1/kanban');
+    assert.equal(new URL(seen.url!).searchParams.get('board'), 'hermes-phone');
+  });
+
+  it('a cancelled board request is ABORTED, not a timeout', async () => {
+    const c = new BridgeClient({ baseUrl: 'http://pc:8097', token: 't', fetchImpl: hangingFetch() });
+    const ctrl = new AbortController();
+    const pending = c.kanban({ signal: ctrl.signal });
+    ctrl.abort();
+    await assert.rejects(pending, (e: unknown) => e instanceof BridgeError && e.code === 'ABORTED');
+  });
+
+  it('an already-aborted signal sends nothing at all', async () => {
+    let calls = 0;
+    const c = new BridgeClient({
+      baseUrl: 'http://pc:8097',
+      token: 't',
+      fetchImpl: (async () => {
+        calls++;
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch,
+    });
+    const ctrl = new AbortController();
+    ctrl.abort();
+    await assert.rejects(c.kanban({ signal: ctrl.signal }), (e: unknown) => e instanceof BridgeError && e.code === 'ABORTED');
+    assert.equal(calls, 0);
+  });
+
+  it('the client’s own deadline still reads as a timeout', async () => {
+    const c = new BridgeClient({ baseUrl: 'http://pc:8097', token: 't', timeoutMs: 5, fetchImpl: hangingFetch() });
+    await assert.rejects(c.kanban(), (e: unknown) => e instanceof BridgeError && e.code === 'TIMEOUT');
   });
 });
 

@@ -26,6 +26,7 @@ import type {
   Session,
   SessionsPage,
   SetModelResponse,
+  SetThemeResponse,
   SlashCommand,
 } from './types';
 
@@ -89,14 +90,21 @@ export class BridgeClient {
     this.useXhr = !opts.fetchImpl && typeof XMLHttpRequest !== 'undefined';
   }
 
+  /**
+   * One fetch, one deadline. `signal` is the caller's own cancel owner (a screen unmounting, a
+   * request superseded by a newer board): aborting it aborts this fetch and rejects with code
+   * `ABORTED`, which is distinct from the client's own `TIMEOUT` so callers can stay silent.
+   */
   private async request<T>(
     method: 'GET' | 'POST',
     path: string,
     body?: unknown,
     auth = true,
     timeoutMs = this.timeoutMs,
+    signal?: AbortSignal,
   ): Promise<T> {
     if (!this.baseUrl) throw new BridgeError(0, 'NO_ADDRESS', 'PC address is not set');
+    if (signal?.aborted) throw new BridgeError(0, 'ABORTED', 'Request cancelled');
     const headers: Record<string, string> = { Accept: 'application/json' };
     const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
     // multipart: fetch sets the boundary itself
@@ -107,6 +115,8 @@ export class BridgeClient {
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const cancel = () => ctrl.abort();
+    signal?.addEventListener('abort', cancel);
     let res: Response;
     try {
       res = await this.fetchImpl(`${this.baseUrl}${path}`, {
@@ -117,13 +127,19 @@ export class BridgeClient {
       });
     } catch (err) {
       const aborted = (err as { name?: string } | null)?.name === 'AbortError';
+      const cancelled = aborted && Boolean(signal?.aborted);
       throw new BridgeError(
         0,
-        aborted ? 'TIMEOUT' : 'UNREACHABLE',
-        aborted ? `No answer from the PC in ${Math.round(timeoutMs / 1000)}s` : String(err),
+        cancelled ? 'ABORTED' : aborted ? 'TIMEOUT' : 'UNREACHABLE',
+        cancelled
+          ? 'Request cancelled'
+          : aborted
+            ? `No answer from the PC in ${Math.round(timeoutMs / 1000)}s`
+            : String(err),
       );
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
     }
     const text = await res.text();
     let json: unknown = null;
@@ -341,10 +357,11 @@ export class BridgeClient {
 
   /**
    * Scheduled jobs on the PC (`GET /v1/cron`) — read straight from the gateway's own job store.
-   * Read-only: pausing/resuming goes through `cronAction`, never through this view.
+   * Read-only: pausing/resuming goes through `cronAction`, never through this view. `signal` lets a
+   * screen drop a read it no longer wants (Home refreshed away, screen unmounted).
    */
-  cron(): Promise<CronJobsPage> {
-    return this.request('GET', '/v1/cron');
+  cron(signal?: AbortSignal): Promise<CronJobsPage> {
+    return this.request('GET', '/v1/cron', undefined, true, undefined, signal);
   }
 
   /**
@@ -359,14 +376,15 @@ export class BridgeClient {
   /**
    * Task boards on the PC (`GET /v1/kanban`) — a read-only projection of the dispatcher's own
    * `~/.hermes/kanban/boards/<slug>/kanban.db`. `board` defaults to the PC's active board; `status`
-   * narrows the card list while `counts` always describe the whole board.
+   * narrows the card list while `counts` always describe the whole board. `signal` lets the screen
+   * drop a request it no longer wants (board switched away, screen unmounted).
    */
-  kanban(q: { board?: string; status?: string } = {}): Promise<KanbanPage> {
+  kanban(q: { board?: string; status?: string; signal?: AbortSignal } = {}): Promise<KanbanPage> {
     const qs = new URLSearchParams();
     if (q.board) qs.set('board', q.board);
     if (q.status) qs.set('status', q.status);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return this.request('GET', `/v1/kanban${suffix}`);
+    return this.request('GET', `/v1/kanban${suffix}`, undefined, true, undefined, q.signal);
   }
 
   /** One card: header, description, the last run's summary and the comment timeline. */
@@ -400,6 +418,19 @@ export class BridgeClient {
     reasoning?: string;
   }): Promise<SetModelResponse> {
     return this.request('POST', '/v1/model', body);
+  }
+
+  /**
+   * Remember this phone's theme pick on the PC (`POST /v1/theme`).
+   *
+   * The PC stores the id in its own `settings.json` — one key, every other preference preserved,
+   * atomic 0600 write — and leaves `config.yaml dashboard.theme` (the desktop's live look) alone on
+   * purpose. A PC that ships a fixed catalog answers 404 `THEME_NOT_FOUND` for an id it does not
+   * offer, and an unwritable settings file is 503 `SETTINGS_WRITE_FAILED`; both arrive as a
+   * `BridgeError` carrying the PC's own text, which the settings screen shows verbatim.
+   */
+  setTheme(themeId: string): Promise<SetThemeResponse> {
+    return this.request('POST', '/v1/theme', { themeId });
   }
 
   /** Cards still waiting for a tap (reconnect-safe: re-read after every hello). */
