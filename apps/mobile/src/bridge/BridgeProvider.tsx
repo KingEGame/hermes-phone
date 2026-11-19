@@ -36,6 +36,8 @@ import {
   type Pairing,
 } from './pairing';
 import { defaultBaseUrl, deviceKV } from './pairing.device';
+import { loadLockSettings, pushNotificationPrivacy, readDeviceAuth, unlock } from '../security/app-lock';
+import { gateSend } from '../settings/prefs';
 import { BridgeSocket, type SocketState } from './socket';
 import { pickBridgeWebSocket } from './nativeSocket';
 import type { Attachment, Health, PairCompleteResponse, Session } from './types';
@@ -88,6 +90,11 @@ interface BridgeApi {
   closeSession: (sessionId: string) => void;
   newChat: (project?: string) => Promise<string>;
   send: (target: SendTarget, text: string, attachments?: Attachment[]) => Promise<void>;
+  /**
+   * Fingerprint / PIN before a message leaves the phone («unlock to send», Settings → Security).
+   * Resolves false when the owner cancelled — nothing was sent and nothing was queued.
+   */
+  confirmSend: () => Promise<boolean>;
   retry: (clientMessageId: string) => Promise<void>;
   discard: (clientMessageId: string) => void;
   /** Background "Hermes replied" notifications while the app is closed (Android foreground service). */
@@ -455,6 +462,9 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     void SecureStore.getItemAsync(BG_KEY).then((v) => setBgNotify(v !== '0'));
     void SecureStore.getItemAsync(VOICE_KEY).then((v) => setVoiceRepliesState(v === '1'));
     void SecureStore.getItemAsync(WAKE_KEY).then((v) => setWakeWordState(v === '1'));
+    // The service draws reply cards with no React running: tell it what the user allows to be shown
+    // (previews, app locks) before the first reply can arrive.
+    void loadLockSettings().then(pushNotificationPrivacy);
     HermesBackground.setForeground(AppState.currentState === 'active');
   }, []);
 
@@ -632,6 +642,16 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   }, [deliverItem, update]);
   flushRef.current = runFlush;
 
+  /**
+   * «Unlock to send»: the switches are re-read on every message, so turning the lock on in Settings
+   * applies to the very next send. Only user-initiated sends go through here — a message already in
+   * the outbox (retry, reconnect flush) was confirmed when it was typed and is not asked again.
+   */
+  const confirmSend = useCallback(async (): Promise<boolean> => {
+    const settings = await loadLockSettings();
+    return gateSend(settings, await readDeviceAuth(), (message) => unlock(true, message));
+  }, []);
+
   const send = useCallback(
     async (target: SendTarget, text: string, attachments: Attachment[] = []) => {
       const t = text.trim();
@@ -733,6 +753,7 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     closeSession,
     newChat,
     send,
+    confirmSend,
     retry,
     discard,
     resolveChat,

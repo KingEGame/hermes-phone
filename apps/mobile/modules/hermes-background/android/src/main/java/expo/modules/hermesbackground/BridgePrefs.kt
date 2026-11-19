@@ -14,6 +14,15 @@ internal object BridgePrefs {
 
   data class Config(val urls: List<String>, val token: String, val pcName: String, val certFingerprint: String = "")
 
+  /**
+   * Privacy switches pushed from the app (`HermesBackground.setPrivacy`). Kept next to the config
+   * rather than inside it: turning previews off must not look like a new PC and force a reconnect.
+   */
+  data class Privacy(val notifyPreview: Boolean, val lockOpen: Boolean, val lockSend: Boolean) {
+    /** Any lock on the app itself: what hides a preview while the device is locked. */
+    val lockOn: Boolean get() = lockOpen || lockSend
+  }
+
   fun save(ctx: Context, urls: List<String>, token: String, pcName: String, certFingerprint: String = "") {
     ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
       .putString("urls", urls.joinToString("\n"))
@@ -60,5 +69,26 @@ internal object BridgePrefs {
 
   fun clear(ctx: Context) {
     ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().clear().apply()
+  }
+
+  /**
+   * Privacy switches. Defaults are the private ones: no previews, no locks — so a freshly installed
+   * phone never shows the reply's text in the shade before the user opted in.
+   */
+  fun savePrivacy(ctx: Context, notifyPreview: Boolean, lockOpen: Boolean, lockSend: Boolean) {
+    ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+      .putBoolean("notifyPreview", notifyPreview)
+      .putBoolean("lockOpen", lockOpen)
+      .putBoolean("lockSend", lockSend)
+      .apply()
+  }
+
+  fun privacy(ctx: Context): Privacy {
+    val p = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    return Privacy(
+      notifyPreview = p.getBoolean("notifyPreview", false),
+      lockOpen = p.getBoolean("lockOpen", false),
+      lockSend = p.getBoolean("lockSend", false),
+    )
   }
 }

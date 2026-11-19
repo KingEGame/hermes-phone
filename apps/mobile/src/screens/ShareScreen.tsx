@@ -88,6 +88,8 @@ export function ShareScreen({ navigation, route }: ScreenProps<'Share'>) {
         setError('Нечего отправлять — добавьте текст или файл.');
         return;
       }
+      // «Unlock to send»: ask before a chat is created or anything is queued.
+      if (!(await bridge.confirmSend())) return;
       setBusy(t.key);
       setError(null);
       try {

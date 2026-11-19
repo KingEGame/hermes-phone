@@ -11,4 +11,7 @@
   <string name="hermes_action_stop">Стоп</string>
   <string name="hermes_not_sent_reply">Ответ не отправлен — ПК недоступен</string>
   <string name="hermes_not_sent_stop">Не удалось остановить — ПК недоступен</string>
+  <string name="hermes_not_sent_locked">Разблокируйте телефон, чтобы отправить</string>
+  <!-- Body of a reply card when the text is hidden (previews off, or the app is locked and the phone is locked) -->
+  <string name="hermes_replied">Hermes replied</string>
 </resources>

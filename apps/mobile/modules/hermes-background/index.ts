@@ -4,6 +4,7 @@ interface NativeHermesBackground {
   configure(urls: string[], token: string, pcName: string, certFingerprint: string): void;
   stop(): void;
   setForeground(foreground: boolean): void;
+  setPrivacy(notifyPreview: boolean, lockOpen: boolean, lockSend: boolean): void;
   isRunning(): boolean;
   openSocket(url: string): number;
   sendSocket(id: number, text: string): void;
@@ -37,6 +38,14 @@ export const HermesBackground = {
   /** While the app is on screen the service stays quiet (the UI already shows the reply). */
   setForeground(foreground: boolean): void {
     native?.setForeground(foreground);
+  },
+  /**
+   * What the reply card may show while the app is closed: `notifyPreview` is the user's switch,
+   * the two locks let the service hide the text when the app is locked and the phone is locked.
+   * Stored natively (the service runs without React) and survives a reboot with the pairing.
+   */
+  setPrivacy(notifyPreview: boolean, lockOpen: boolean, lockSend: boolean): void {
+    native?.setPrivacy(notifyPreview, lockOpen, lockSend);
   },
   isRunning(): boolean {
     return native?.isRunning() ?? false;

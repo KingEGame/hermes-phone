@@ -1,5 +1,6 @@
 package expo.modules.hermesbackground
 
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -68,13 +69,19 @@ class NotificationActionReceiver : BroadcastReceiver() {
       else -> null
     } ?: return
 
+    // «Unlock to send» is a phone-wide rule, and an answer typed into the shade is a send like any
+    // other. A receiver cannot show a biometric prompt, so while the phone is locked the answer is
+    // not posted; the consumed card is replaced by a note saying why. «Стоп» is a command, not a
+    // message, so it is not gated.
+    if (intent.action == ACTION_REPLY && lockedOut(context)) {
+      cancel(context, notificationId)
+      HermesBridgeService.notifyLocked(context, sessionId)
+      return
+    }
+
     // The card has done its job the instant it is answered: drop it (and its actions) now, before
     // the network call, so the shade never shows an answerable notification for a sent reply.
-    try {
-      NotificationManagerCompat.from(context).cancel(notificationId)
-    } catch (e: SecurityException) {
-      Log.w(TAG, "cancel notification: ${e.message}")
-    }
+    cancel(context, notificationId)
 
     val pending = goAsync()
     Thread({
@@ -86,5 +93,25 @@ class NotificationActionReceiver : BroadcastReceiver() {
         pending.finish()
       }
     }, "hermes-notification-action").start()
+  }
+
+  private fun cancel(context: Context, notificationId: Int) {
+    try {
+      NotificationManagerCompat.from(context).cancel(notificationId)
+    } catch (e: SecurityException) {
+      Log.w(TAG, "cancel notification: ${e.message}")
+    }
+  }
+
+  /** "Unlock to send" is on and the phone is behind its lock screen right now. */
+  private fun lockedOut(context: Context): Boolean {
+    if (!BridgePrefs.privacy(context).lockSend) return false
+    return try {
+      val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+      km?.isDeviceLocked == true
+    } catch (e: Exception) {
+      Log.w(TAG, "keyguard: ${e.message}")
+      false
+    }
   }
 }

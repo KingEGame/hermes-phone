@@ -1,5 +1,6 @@
 package expo.modules.hermesbackground
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -31,8 +32,11 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Keeps one WebSocket to the Hermes phone bridge while the app is closed and posts a notification when a
- * phone session finishes a turn ("Hermes replied"). Foreground service of type remoteMessaging: Android keeps
- * it alive and lets it use the network in Doze; the ongoing notification is the price (low importance, silent).
+ * phone session finishes a turn ("Hermes replied"). The body carries the reply's first line only when
+ * the user turned previews on in Settings and the app is not locked while the phone is locked
+ * (`BridgePrefs.privacy` + `NotificationText`). Foreground service of type remoteMessaging: Android
+ * keeps it alive and lets it use the network in Doze; the ongoing notification is the price (low
+ * importance, silent).
  */
 class HermesBridgeService : Service() {
   companion object {
@@ -77,17 +81,31 @@ class HermesBridgeService : Service() {
      * action), so the failure needs its own short note — otherwise the answer would vanish silently.
      */
     fun notifyUndelivered(ctx: Context, sessionId: String, text: String) {
+      val message = if (text.trim() == "/stop") ctx.getString(R.string.hermes_not_sent_stop)
+      else ctx.getString(R.string.hermes_not_sent_reply)
+      notifyNote(ctx, sessionId, message, NotificationCompat.CATEGORY_ERROR)
+    }
+
+    /**
+     * «Ответить» while the phone is locked and "unlock to send" is on: no biometric prompt can be
+     * shown from a broadcast receiver, so nothing is sent and the card says why. Privacy setting
+     * that cannot be satisfied by asking must not silently ignore itself.
+     */
+    fun notifyLocked(ctx: Context, sessionId: String) {
+      notifyNote(ctx, sessionId, ctx.getString(R.string.hermes_not_sent_locked), NotificationCompat.CATEGORY_MESSAGE)
+    }
+
+    /** Short fixed-text note (never a reply's words) that opens the same chat. */
+    private fun notifyNote(ctx: Context, sessionId: String, message: String, category: String) {
       if (Build.VERSION.SDK_INT >= 33 &&
         ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) !=
         android.content.pm.PackageManager.PERMISSION_GRANTED) return
       val pc = BridgePrefs.load(ctx)?.pcName ?: "Hermes"
-      val message = if (text.trim() == "/stop") ctx.getString(R.string.hermes_not_sent_stop)
-      else ctx.getString(R.string.hermes_not_sent_reply)
       val n = NotificationCompat.Builder(ctx, CH_REPLY)
         .setSmallIcon(R.drawable.ic_hermes_notification)
         .setContentTitle(pc)
         .setContentText(message)
-        .setCategory(NotificationCompat.CATEGORY_ERROR)
+        .setCategory(category)
         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         .setAutoCancel(true)
         .setContentIntent(openChatIntent(ctx, sessionId))
@@ -95,7 +113,7 @@ class HermesBridgeService : Service() {
       try {
         NotificationManagerCompat.from(ctx).notify(replyId(sessionId), n)
       } catch (e: SecurityException) {
-        Log.w(TAG, "notify undelivered: ${e.message}")
+        Log.w(TAG, "notify note: ${e.message}")
       }
     }
 
@@ -305,12 +323,18 @@ class HermesBridgeService : Service() {
       android.content.pm.PackageManager.PERMISSION_GRANTED) return
     val id = replyId(sessionId)
     val open = openChatIntent(this, sessionId)
-    val plain = content.replace(Regex("[*_`#>]+"), "").trim()
-    val n = NotificationCompat.Builder(this, CH_REPLY)
+    // What this card may show: the user's preview switch, minus the case "the app is locked and the
+    // phone is locked" — a reply readable over a shoulder on a locked screen is not worth it.
+    val privacy = BridgePrefs.privacy(this)
+    val locked = privacy.lockOn && isDeviceLocked()
+    val body = NotificationText.replyPreview(content, privacy.notifyPreview, locked)
+    val showText = body != NotificationText.PLACEHOLDER
+    // The session title can quote the message, so it travels only with a visible preview.
+    val shownTitle = if (showText) title else (config?.pcName ?: "Hermes")
+    val builder = NotificationCompat.Builder(this, CH_REPLY)
       .setSmallIcon(R.drawable.ic_hermes_notification)
-      .setContentTitle(title)
-      .setContentText(plain.take(200))
-      .setStyle(NotificationCompat.BigTextStyle().bigText(plain.take(1500)))
+      .setContentTitle(shownTitle)
+      .setContentText(body)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)
@@ -318,6 +342,11 @@ class HermesBridgeService : Service() {
       // One card per session: a newer reply replaces the older one instead of stacking in the
       // shade, but still alerts — it is a new message.
       .setOnlyAlertOnce(false)
+      // Nothing of a locked app's notification is readable on the lock screen: the system falls back
+      // to the icon + app name there and shows the body only after the owner unlocks.
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+    if (showText) builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+    builder
       // Open the chat · answer without leaving the shade · stop the turn from here.
       .addAction(NotificationCompat.Action(R.drawable.ic_hermes_notification,
         getString(R.string.hermes_action_open), open))
@@ -325,11 +354,22 @@ class HermesBridgeService : Service() {
       .addAction(NotificationCompat.Action(R.drawable.ic_hermes_stop,
         getString(R.string.hermes_action_stop),
         NotificationActionReceiver.pendingStop(this, sessionId, id)))
-      .build()
+    val n = builder.build()
     try {
       NotificationManagerCompat.from(this).notify(id, n)
     } catch (e: SecurityException) {
       Log.w(TAG, "notify: ${e.message}")
+    }
+  }
+
+  /** Is the device behind its lock screen right now (KeyguardManager, no permission needed)? */
+  private fun isDeviceLocked(): Boolean {
+    return try {
+      val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+      km?.isDeviceLocked == true
+    } catch (e: Exception) {
+      Log.w(TAG, "keyguard: ${e.message}")
+      false
     }
   }
 

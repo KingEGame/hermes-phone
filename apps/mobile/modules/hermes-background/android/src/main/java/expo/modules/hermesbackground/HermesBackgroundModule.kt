@@ -50,6 +50,19 @@ class HermesBackgroundModule : Module() {
       if (foreground) HermesBridgeService.dismissReplies(context)
     }
 
+    /**
+     * Privacy flags for the notification the service builds on its own: preview on/off and which
+     * app locks are on (the service checks the device's own lock state). Turning previews off must
+     * also clear cards that still carry the reply's text.
+     */
+    Function("setPrivacy") { notifyPreview: Boolean, lockOpen: Boolean, lockSend: Boolean ->
+      val before = BridgePrefs.privacy(context)
+      BridgePrefs.savePrivacy(context, notifyPreview, lockOpen, lockSend)
+      if (before.notifyPreview && (!notifyPreview || lockOpen || lockSend)) {
+        HermesBridgeService.dismissReplies(context)
+      }
+    }
+
     Function("isRunning") {
       HermesBridgeService.running
     }

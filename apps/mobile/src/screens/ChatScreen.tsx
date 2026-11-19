@@ -328,6 +328,12 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
     setConv((prev) => reduceConversation(prev, ev));
   }, []);
 
+  /**
+   * «Unlock to send» (Settings → Security) lives in the provider so every screen that sends a
+   * message asks the same question. A cancelled unlock cancels the send — the draft stays.
+   */
+  const allowedToSend = bridge.confirmSend;
+
   /** One finalised utterance becomes a turn: a new turn always starts from a clean baseline. */
   const speakToHermes = useCallback(
     (text: string) => {
@@ -337,20 +343,29 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
       voiceBase.current = voice.length ? voice[voice.length - 1]!.liveId : null;
       setConvVoice(null);
       setConv((c) => reduceConversation(c, { type: 'heard', text: said }));
-      void bridge
-        .send(sessionId ? { sessionId } : { chatId: chatId! }, said)
-        .then(() => {
-          // A phone chat becomes a session on its first message; its replies arrive on that session.
-          if (!sessionId && chatId) {
-            void bridge
-              .resolveChat(chatId)
-              .then((s) => s && setSessionId(s.id))
-              .catch(() => undefined);
-          }
-        })
-        .catch(() => undefined);
+      void (async () => {
+        // A cancelled unlock ends this turn like a failed mic: the dialogue keeps listening.
+        if (!(await allowedToSend())) {
+          setConv((c) =>
+            reduceConversation(c, { type: 'ignored', reason: 'Заблокировано — разблокируйте, чтобы отправить' }),
+          );
+          return;
+        }
+        await bridge
+          .send(sessionId ? { sessionId } : { chatId: chatId! }, said)
+          .then(() => {
+            // A phone chat becomes a session on its first message; its replies arrive on that session.
+            if (!sessionId && chatId) {
+              void bridge
+                .resolveChat(chatId)
+                .then((s) => s && setSessionId(s.id))
+                .catch(() => undefined);
+            }
+          })
+          .catch(() => undefined);
+      })();
     },
-    [bridge, chatId, messages, sessionId, voice],
+    [allowedToSend, bridge, chatId, messages, sessionId, voice],
   );
   conversationSays.current = speakToHermes;
 
@@ -577,6 +592,8 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
     const raw = draft.trim();
     const text = wrapSend(raw, sendMode, working);
     if ((!text && !files.length) || (!sessionId && !chatId)) return;
+    // Ask before the composer is cleared: a cancelled unlock must not eat what was typed.
+    if (!(await allowedToSend())) return;
     const toSend = files;
     setDraft('');
     rememberDraft(draftStoreKey, '');

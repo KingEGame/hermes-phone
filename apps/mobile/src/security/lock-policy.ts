@@ -1,25 +1,29 @@
 /**
  * App-lock decisions (pure — no native calls, so it is unit-testable).
  *
- * lockSend is paused (always off): operators disliked fingerprint/PIN on every
- * send. lockOpen remains optional via Account → Security. lockApprove (approving a tool
- * that runs on the PC) is on by default and only prompts when the phone can authenticate.
+ * lockSend asks for fingerprint / PIN before a message leaves the phone, lockOpen when the app is
+ * opened, lockApprove before the phone approves a tool that runs on the PC (on by default and only
+ * prompts when the phone can authenticate). notifyPreview is not a lock: it is the privacy switch
+ * for the notification body (off by default — the card says only "Hermes replied").
  */
 
 export interface LockSettings {
-  /** Fingerprint / PIN before a message is sent to the PC (paused — always off). */
+  /** Fingerprint / PIN before a message is sent to the PC (off by default). */
   lockSend: boolean;
   /** Fingerprint / PIN when the app is opened or comes back from background (default off). */
   lockOpen: boolean;
   /** Fingerprint / PIN before the phone approves a tool on the PC (default on; UI-SPEC F6). */
   lockApprove: boolean;
+  /** Show the first line of the reply in the notification (default off: privacy over convenience). */
+  notifyPreview: boolean;
 }
 
-/** lockSend stayed true historically; keep the field but default / force off for now. */
-export const DEFAULT_LOCK_SETTINGS: LockSettings = { lockSend: false, lockOpen: false, lockApprove: true };
-
-/** Feature pause: unlock-to-send is disabled until re-enabled deliberately. */
-export const LOCK_SEND_ENABLED = false;
+export const DEFAULT_LOCK_SETTINGS: LockSettings = {
+  lockSend: false,
+  lockOpen: false,
+  lockApprove: true,
+  notifyPreview: false,
+};
 
 export interface DeviceAuth {
   hasHardware: boolean;
@@ -51,14 +55,10 @@ export function parseLockSettings(raw: string | null): LockSettings {
   try {
     const v = JSON.parse(raw) as Partial<LockSettings>;
     return {
-      // Ignore stored lockSend while the feature is paused.
-      lockSend: LOCK_SEND_ENABLED
-        ? typeof v.lockSend === 'boolean'
-          ? v.lockSend
-          : DEFAULT_LOCK_SETTINGS.lockSend
-        : false,
+      lockSend: typeof v.lockSend === 'boolean' ? v.lockSend : DEFAULT_LOCK_SETTINGS.lockSend,
       lockOpen: typeof v.lockOpen === 'boolean' ? v.lockOpen : DEFAULT_LOCK_SETTINGS.lockOpen,
       lockApprove: typeof v.lockApprove === 'boolean' ? v.lockApprove : DEFAULT_LOCK_SETTINGS.lockApprove,
+      notifyPreview: typeof v.notifyPreview === 'boolean' ? v.notifyPreview : DEFAULT_LOCK_SETTINGS.notifyPreview,
     };
   } catch {
     return { ...DEFAULT_LOCK_SETTINGS };
