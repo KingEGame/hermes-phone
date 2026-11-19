@@ -14,6 +14,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useLayoutEffect } from 'react';
 import { GitBranch, RefreshCw } from 'lucide-react-native';
 import { useBridge } from '../bridge/BridgeProvider';
+import { useProjectContext } from '../bridge/useProjectContext';
 import { describeError } from '../bridge/errors';
 import type { GitFileChange, GitStatus } from '../bridge/types';
 import { branchLine, changeHint, changesSummary, statusTone, type ChangeTone } from '../git/changes';
@@ -33,6 +34,8 @@ export function GitChangesScreen({ navigation, route }: ScreenProps<'GitChanges'
   const { slug } = route.params;
   const name = route.params.name ?? slug;
   const bridge = useBridge();
+  // Same project context as ProjectScreen: «Изменения» is still the same folder.
+  useProjectContext(slug, name);
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);

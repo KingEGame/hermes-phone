@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { FolderOpen } from 'lucide-react-native';
 import { useBridge } from '../bridge/BridgeProvider';
+import { useProjectContext } from '../bridge/useProjectContext';
 import { describeError } from '../bridge/errors';
 import { relativeTime } from '../bridge/format';
 import type { Project } from '../bridge/types';
@@ -16,6 +17,9 @@ export function ProjectsScreen({ navigation }: ScreenProps<'Projects'>) {
   const [items, setItems] = useState<Project[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Browsing the project list means no single project is «open»: the next «New chat» is a plain one.
+  useProjectContext(null);
 
   const load = useCallback(async () => {
     try {

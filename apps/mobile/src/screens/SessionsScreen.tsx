@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ChevronDown, Clock, FolderOpen, HelpCircle, House, Plus, Search as SearchIcon, Settings, Smartphone } from 'lucide-react-native';
 import { useBridge, type Connection } from '../bridge/BridgeProvider';
 import { oneLine, relativeTime, sessionTitle, sourceLabel } from '../bridge/format';
+import { contextLabel } from '../bridge/projectContext';
 import type { Session } from '../bridge/types';
 import type { ScreenProps } from '../navigation/types';
 import { HubSwitcher } from '../components/HubSwitcher';
@@ -98,8 +99,14 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
   const startChat = async () => {
     setCreating(true);
     try {
+      // Same context as Home: a chat started from the list continues in the project last opened.
+      const project = contextLabel(bridge.currentProject);
       const chatId = await bridge.newChat();
-      navigation.navigate('Chat', { chatId, title: 'New chat' });
+      navigation.navigate('Chat', {
+        chatId,
+        title: project ? `New chat · ${project}` : 'New chat',
+        project,
+      });
     } catch {
       /* lastError banner shows why */
     } finally {

@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { GitBranch, Plus } from 'lucide-react-native';
 import { useBridge } from '../bridge/BridgeProvider';
+import { useProjectContext } from '../bridge/useProjectContext';
 import { describeError } from '../bridge/errors';
 import { sessionTitle } from '../bridge/format';
 import type { Session } from '../bridge/types';
@@ -23,6 +24,9 @@ export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
+
+  // Published for Home/Sessions «New chat»: they inherit the project the user last opened.
+  useProjectContext(slug, name);
 
   useLayoutEffect(() => {
     navigation.setOptions({

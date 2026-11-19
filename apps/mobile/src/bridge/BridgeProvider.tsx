@@ -44,6 +44,7 @@ import { BridgeSocket, type SocketState } from './socket';
 import { pickBridgeWebSocket } from './nativeSocket';
 import type { Attachment, Health, PairCompleteResponse, Session } from './types';
 import { describeError } from './errors';
+import { resolveChatProject, type ProjectContext } from './projectContext';
 import { addressKind, mergeAddresses, pickBest, type AddressKind } from './network';
 
 export type Connection = 'unpaired' | 'connecting' | 'online' | 'offline' | 'revoked';
@@ -91,6 +92,13 @@ interface BridgeApi {
   openSession: (sessionId: string) => Promise<void>;
   closeSession: (sessionId: string) => void;
   newChat: (project?: string) => Promise<string>;
+  /**
+   * The project the user last opened (`ProjectScreen`). Home/Sessions «New chat» start inside it;
+   * null means a plain chat. Cleared when the projects list opens or the hub changes.
+   */
+  currentProject: ProjectContext | null;
+  /** Publish / drop that context: `{slug,name}` from a project screen, null from the projects list. */
+  setCurrentProject: (project: ProjectContext | null) => void;
   send: (target: SendTarget, text: string, attachments?: Attachment[]) => Promise<void>;
   /**
    * Fingerprint / PIN before a message leaves the phone («unlock to send», Settings → Security).
@@ -159,6 +167,13 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   // Wake word: off unless the user turned it on in Settings (it holds the mic and drains battery).
   const [wakeWord, setWakeWordState] = useState(false);
   const mirrorRef = useRef<MirrorState>(emptyMirror);
+  // Project context for «New chat» — a ref so `newChat` reads the latest one without re-renders.
+  const [currentProject, setCurrentProjectState] = useState<ProjectContext | null>(null);
+  const projectRef = useRef<ProjectContext | null>(null);
+  const setCurrentProject = useCallback((project: ProjectContext | null) => {
+    projectRef.current = project;
+    setCurrentProjectState(project);
+  }, []);
   const openSessions = useRef(new Set<string>());
   const socketRef = useRef<BridgeSocket | null>(null);
   const hubsRef = useRef<HubRecord[]>([]);
@@ -224,6 +239,9 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       setHealth(null);
       setLastError(null);
       setRevoked(false);
+      // A project belongs to one PC's folders: the new hub starts with a plain chat.
+      projectRef.current = null;
+      setCurrentProjectState(null);
       applyActiveKey(key);
       const next = p ?? blankPairing();
       pairingRef.current = next;
@@ -598,7 +616,11 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     return removeHub(key);
   }, [removeHub]);
 
-  const newChat = useCallback(async (project?: string) => (await client.newChat(project)).chatId, [client]);
+  const newChat = useCallback(
+    async (project?: string) =>
+      (await client.newChat(resolveChatProject(project, projectRef.current))).chatId,
+    [client],
+  );
 
   /** One delivery attempt. "Offline" is decided here so the queue can keep the order intact. */
   const deliverItem = useCallback(
@@ -767,6 +789,8 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     openSession,
     closeSession,
     newChat,
+    currentProject,
+    setCurrentProject,
     send,
     confirmSend,
     retry,

@@ -28,6 +28,7 @@ import {
 } from 'lucide-react-native';
 import { useBridge, type Connection } from '../bridge/BridgeProvider';
 import { describeError } from '../bridge/errors';
+import { contextLabel } from '../bridge/projectContext';
 import { sessionTitle } from '../bridge/format';
 import type { AddressKind } from '../bridge/network';
 import type { ApprovalRequest } from '../bridge/types';
@@ -103,8 +104,16 @@ export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
       setCreating(dictate ? 'dictate' : 'chat');
       setChatError(null);
       try {
+        // The chat inherits the project the user last opened (ProjectScreen publishes it);
+        // `newChat()` picks it up on the PC and puts the folder into the session's cwd.
+        const project = contextLabel(bridge.currentProject);
         const chatId = await bridge.newChat();
-        navigation.navigate('Chat', { chatId, title: 'Новый чат', dictate });
+        navigation.navigate('Chat', {
+          chatId,
+          title: project ? `Новый чат · ${project}` : 'Новый чат',
+          project,
+          dictate,
+        });
       } catch (err) {
         // The PC answered nothing (or refused): say why here, the screen has no other place for it.
         setChatError(describeError(err, bridge.pairing.pcName));
