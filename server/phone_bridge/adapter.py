@@ -61,6 +61,7 @@ try:
     from . import catalog as command_catalog
     from . import cronjobs as phone_cronjobs
     from . import display as message_display
+    from . import gitview as phone_gitview
     from . import memory as phone_memory
     from . import search as phone_search
 except ImportError:  # loaded as a top-level module (tests)
@@ -70,6 +71,7 @@ except ImportError:  # loaded as a top-level module (tests)
     import catalog as command_catalog  # type: ignore[no-redef]
     import cronjobs as phone_cronjobs  # type: ignore[no-redef]
     import display as message_display  # type: ignore[no-redef]
+    import gitview as phone_gitview  # type: ignore[no-redef]
     import memory as phone_memory  # type: ignore[no-redef]
     import search as phone_search  # type: ignore[no-redef]
 
@@ -737,6 +739,9 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_post("/v1/model", self._h_set_model)
             r.add_get("/v1/media", self._h_media)
             r.add_get("/v1/artifact", self._h_artifact)
+            # Git view of a project folder (read-only): what is uncommitted, and its diff.
+            r.add_get("/v1/git/status", self._h_git_status)
+            r.add_get("/v1/git/diff", self._h_git_diff)
             r.add_get("/v1/pending", self._h_pending)
             r.add_post("/v1/approvals/{aid}", self._h_resolve_approval)
             r.add_get("/v1/search", self._h_search)
@@ -1508,6 +1513,49 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         except phone_artifacts.Rejected as e:
             return self._err(e.status, e.code, e.message)
         return web.Response(text=body, content_type="text/plain", charset="utf-8")
+
+    # git view ---------------------------------------------------------------
+    def _git_project(self, raw: Any) -> dict[str, Any]:
+        """``project`` query value -> the project's own folder on this PC."""
+        slug = str(raw or "").strip()
+        if not slug:
+            raise phone_gitview.Rejected(400, "VALIDATION_ERROR", "project is required")
+        p = self._projects.get(slug)
+        if not p:
+            raise phone_gitview.Rejected(404, "PROJECT_NOT_FOUND", "no such project on this PC")
+        folder = p.get("path") or next((f for f in (p.get("folders") or []) if f), None)
+        if not folder:
+            raise phone_gitview.Rejected(404, "PROJECT_NO_FOLDER", "this project has no folder on this PC")
+        return {"slug": p["slug"], "name": p["name"], "path": folder}
+
+    async def _h_git_status(self, request: "web.Request") -> "web.Response":
+        """What is uncommitted in a project folder (``GET /v1/git/status``) — read-only.
+
+        Only ``git status`` / ``rev-parse`` / ``rev-list`` run, inside that folder, with optional
+        locks off: the working tree, the index and the branch are never touched. A folder that is
+        not a repository answers ``repo: false`` instead of failing, so the screen can say so.
+        """
+        try:
+            project = await asyncio.to_thread(self._git_project, request.query.get("project"))
+            data = await asyncio.to_thread(phone_gitview.status, project["path"])
+        except phone_gitview.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        return web.json_response({"project": project, **data})
+
+    async def _h_git_diff(self, request: "web.Request") -> "web.Response":
+        """``git diff -U3`` of everything uncommitted, or of one ``path`` inside the folder.
+
+        The path goes through ``realpath`` and must stay inside the project folder (403 otherwise),
+        a project-relative path is read from the folder, the diff is capped at 200 KB, and git gets
+        10 s before the request answers 504.
+        """
+        raw = request.query.get("path")
+        try:
+            project = await asyncio.to_thread(self._git_project, request.query.get("project"))
+            data = await asyncio.to_thread(phone_gitview.diff, project["path"], raw)
+        except phone_gitview.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        return web.json_response({"project": project, **data})
 
     async def _h_pending(self, request: "web.Request") -> "web.Response":
         """Cards still waiting for a tap (reconnect-safe: the app re-reads this on every hello)."""

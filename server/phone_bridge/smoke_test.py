@@ -2,7 +2,7 @@
 
     <gateway venv python> ~/.hermes/plugins/phone_bridge/smoke_test.py
 """
-import asyncio, json, os, shutil, sqlite3, sys, tempfile, time
+import asyncio, json, os, shutil, sqlite3, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, os.path.expanduser("~/.hermes/hermes-agent"))
@@ -48,6 +48,14 @@ results: list[tuple[str, bool, str]] = []
 def check(name: str, ok: bool, detail: str = "") -> None:
     results.append((name, bool(ok), detail))
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
+
+
+def _git(cwd, *args):
+    """Fixture repositories are built with the real git binary — no hand-written status strings."""
+    env = dict(os.environ, GIT_AUTHOR_NAME="smoke", GIT_AUTHOR_EMAIL="smoke@example.com",
+               GIT_COMMITTER_NAME="smoke", GIT_COMMITTER_EMAIL="smoke@example.com")
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
+                          env=env, check=False)
 
 
 async def main() -> int:
@@ -575,6 +583,101 @@ async def main() -> int:
             check("garbage mode -> 400", art_mode.status == 400, str(art_mode.status))
             art_anon = await http.get(f"{base}/v1/artifact", params={"path": str(notes)})
             check("artifact requires a paired device", art_anon.status == 401, str(art_anon.status))
+
+            # ---- git view: what is uncommitted in a project folder (read-only) ----
+            # A real repository built with the real git binary inside the fixture project folder;
+            # the bridge only ever reads it (status/diff/rev-parse), so nothing here may move.
+            if shutil.which("git"):
+                _git(real_dir, "init", "-q", ".")
+                _git(real_dir, "add", "-A")
+                _git(real_dir, "commit", "-qm", "fixture")
+                long_txt = art / "long.txt"
+                long_txt.write_text("start\n", "utf-8")
+                _git(real_dir, "add", "artifacts/long.txt")
+                _git(real_dir, "commit", "-qm", "long")
+                notes.write_text("# Notes changed\nartifact-body ✓\nedited-on-the-phone ✓\n", "utf-8")
+                (art / "fresh.txt").write_text("brand new\n", "utf-8")
+                shot.unlink()
+                long_txt.write_text("".join(f"line {i}\n" for i in range(30000)), "utf-8")
+
+                gst = await (await http.get(f"{base}/v1/git/status", headers=H,
+                                            params={"project": "demo"})).json()
+                gfiles = {f["path"]: f for f in gst["files"]}
+                check("git status lists the project's uncommitted files", gst["repo"] is True
+                      and gfiles.get("artifacts/notes.md", {}).get("status") == "M"
+                      and gfiles.get("artifacts/shot.png", {}).get("status") == "D"
+                      and gfiles.get("artifacts/fresh.txt", {}).get("untracked") is True,
+                      ",".join(sorted(gfiles)))
+                check("git status paths are relative to the project folder (symlinked spelling)",
+                      all(not p.startswith(("/", "..")) for p in gfiles), ",".join(sorted(gfiles)))
+                check("git status reports branch + head", bool(gst["branch"]) and bool(gst["head"]),
+                      f"{gst['branch']}@{gst['head']}")
+                check("git status counts agree with the list",
+                      gst["counts"]["modified"] == 2 and gst["counts"]["deleted"] == 1
+                      and gst["counts"]["untracked"] == 1, json.dumps(gst["counts"]))
+
+                one = await (await http.get(f"{base}/v1/git/diff", headers=H,
+                                            params={"project": "demo",
+                                                    "path": "artifacts/notes.md"})).json()
+                check("git diff of one file shows the uncommitted edit",
+                      "+edited-on-the-phone" in one["diff"] and "-# Notes" in one["diff"]
+                      and one["truncated"] is False, one.get("path"))
+                check("a one-file diff is scoped to that file",
+                      "long.txt" not in one["diff"]
+                      and [r["path"] for r in one["stat"]] == ["artifacts/notes.md"])
+                gabs = await (await http.get(f"{base}/v1/git/diff", headers=H,
+                                             params={"project": "demo", "path": str(notes)})).json()
+                check("an absolute path inside the project works", "+edited-on-the-phone" in gabs["diff"])
+                gnew = await (await http.get(f"{base}/v1/git/diff", headers=H,
+                                             params={"project": "demo",
+                                                     "path": "artifacts/fresh.txt"})).json()
+                check("an untracked file is diffed against /dev/null", "+brand new" in gnew["diff"])
+                gdel = await (await http.get(f"{base}/v1/git/diff", headers=H,
+                                             params={"project": "demo",
+                                                     "path": "artifacts/shot.png"})).json()
+                check("a deleted file's diff is a deletion", "deleted file mode" in gdel["diff"], gdel["diff"][:40])
+                gbig = await (await http.get(f"{base}/v1/git/diff", headers=H,
+                                             params={"project": "demo",
+                                                     "path": "artifacts/long.txt"})).json()
+                check("a diff over 200 KB is truncated, not streamed whole",
+                      gbig["truncated"] is True
+                      and len(gbig["diff"].encode("utf-8")) <= 200 * 1024
+                      and gbig["bytes"] > 200 * 1024,
+                      f"{gbig['bytes']} bytes")
+                gone = await (await http.get(f"{base}/v1/git/diff", headers=H,
+                                             params={"project": "demo"})).json()
+                check("the whole-folder diff is capped too", gone["truncated"] is True
+                      and len(gone["diff"].encode("utf-8")) <= 200 * 1024)
+                for bad in ("/etc/passwd", "../outside-artifact.txt", str(outside), str(escape)):
+                    gbad = await http.get(f"{base}/v1/git/diff", headers=H,
+                                          params={"project": "demo", "path": bad})
+                    check(f"git diff refuses a path outside the project ({bad})",
+                          gbad.status == 403, str(gbad.status))
+                g400 = await http.get(f"{base}/v1/git/status", headers=H)
+                check("git status without a project -> 400", g400.status == 400, str(g400.status))
+                g404 = await http.get(f"{base}/v1/git/status", headers=H, params={"project": "nope"})
+                check("unknown project -> 404", g404.status == 404, str(g404.status))
+                g401 = await http.get(f"{base}/v1/git/status", params={"project": "demo"})
+                check("git view requires a paired device", g401.status == 401, str(g401.status))
+
+                plain = tmp / "plain-project"
+                plain.mkdir()
+                (plain / "readme.md").write_text("not a repo\n", "utf-8")
+                fx.write_text(json.dumps([
+                    {"slug": "demo", "name": "Demo Project", "icon": None, "color": None,
+                     "description": None, "path": alias_dir, "folders": [alias_dir]},
+                    {"slug": "plain", "name": "Plain Folder", "icon": None, "color": None,
+                     "description": None, "path": str(plain), "folders": [str(plain)]}]))
+                ad._projects.invalidate()
+                gp = await (await http.get(f"{base}/v1/git/status", headers=H,
+                                           params={"project": "plain"})).json()
+                check("a folder that is not a repository says so instead of failing",
+                      gp["repo"] is False and gp["files"] == [])
+                gpd = await http.get(f"{base}/v1/git/diff", headers=H, params={"project": "plain"})
+                check("git diff on a non-repository -> 409", gpd.status == 409, str(gpd.status))
+            else:
+                print("SKIP git view checks (git is not installed)")
+
 
             # ---- cron (АВТОМАТИЗАЦИЯ): read-only jobs view + pause/resume/run via the gateway CLI ----
             # PHONE_BRIDGE_CRON_PATH points at a temp fixture (the real ~/.hermes/cron/jobs.json is never

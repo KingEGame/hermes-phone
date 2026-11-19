@@ -17,6 +17,8 @@ export type RootStackParamList = {
   Memory: undefined;
   Projects: undefined;
   Project: { slug: string; name?: string };
+  /** «Изменения»: uncommitted files of a project folder (`GET /v1/git/status` + `/v1/git/diff`). */
+  GitChanges: { slug: string; name?: string };
   /** Existing session (`sessionId`) or a phone chat that may not have a session yet (`chatId`). */
   Chat: {
     sessionId?: string;

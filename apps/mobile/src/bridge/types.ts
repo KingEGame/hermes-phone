@@ -236,6 +236,63 @@ export interface MemoryResponse {
   available: boolean;
 }
 
+/** The letter the «Изменения» list shows: modified, added, deleted, renamed/copied, unmerged. */
+export type GitFileStatus = 'M' | 'A' | 'D' | 'R' | 'C' | 'U';
+
+/** One uncommitted file in a project folder (`GET /v1/git/status`), path relative to the folder. */
+export interface GitFileChange {
+  path: string;
+  status: GitFileStatus;
+  /** Already in the PC's index (staged) — the same file can be both staged and edited. */
+  staged: boolean;
+  /** Never added to git: diffed against /dev/null by the PC. */
+  untracked: boolean;
+  /** Where a rename/copy came from. */
+  old: string | null;
+}
+
+/**
+ * What is uncommitted in a project folder (`GET /v1/git/status`). Read-only on the PC — `repo:false`
+ * means the folder is not a git work tree at all, not "nothing changed".
+ */
+export interface GitStatus {
+  project: { slug: string; name: string; path: string };
+  repo: boolean;
+  branch: string | null;
+  /** Short sha of HEAD (null on a repository without commits). */
+  head: string | null;
+  /** Commits ahead/behind the upstream branch; null when there is no upstream. */
+  ahead: number | null;
+  behind: number | null;
+  files: GitFileChange[];
+  counts: { modified: number; added: number; deleted: number; renamed: number; untracked: number };
+  clean: boolean;
+  /** The PC capped the list (500 files). */
+  truncated: boolean;
+}
+
+/** One row of `git diff --stat`: the change count and git's own `++--` drawing. */
+export interface GitStatRow {
+  path: string;
+  changes: number;
+  bar: string;
+  binary: boolean;
+}
+
+/**
+ * `git diff -U3` of everything uncommitted, or of one file. `truncated` means the PC cut it at
+ * 200 KB; `bytes` is the whole diff's size.
+ */
+export interface GitDiff {
+  project: { slug: string; name: string; path: string };
+  /** The file the diff was scoped to, relative to the project folder (null = whole folder). */
+  path: string | null;
+  stat: GitStatRow[];
+  diff: string;
+  truncated: boolean;
+  bytes: number;
+}
+
 /**
  * One scheduled job on the PC (`GET /v1/cron`) — the gateway scheduler's own row, trimmed to what
  * the automation screen shows. Prompts, delivery targets and origin chat ids stay on the PC.

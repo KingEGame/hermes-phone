@@ -13,6 +13,7 @@ import { HomeScreen } from './src/screens/HomeScreen';
 import { MateScreen } from './src/screens/MateScreen';
 import { MemoryScreen } from './src/screens/MemoryScreen';
 import { PairScreen } from './src/screens/PairScreen';
+import { GitChangesScreen } from './src/screens/GitChangesScreen';
 import { ProjectScreen } from './src/screens/ProjectScreen';
 import { ProjectsScreen } from './src/screens/ProjectsScreen';
 import { RecordConversationScreen } from './src/screens/RecordConversationScreen';
@@ -44,6 +45,7 @@ const linking: LinkingOptions<RootStackParamList> = {
       Memory: 'memory',
       Projects: 'projects',
       Project: 'project/:slug',
+      GitChanges: 'project/:slug/changes',
       Chat: 'session/:sessionId',
       Settings: 'settings',
       Cron: 'cron',
@@ -100,6 +102,7 @@ function Root() {
           <Stack.Screen name="Memory" component={MemoryScreen} options={{ title: 'Память' }} />
           <Stack.Screen name="Projects" component={ProjectsScreen} options={{ title: 'Projects' }} />
           <Stack.Screen name="Project" component={ProjectScreen} options={{ title: 'Project' }} />
+          <Stack.Screen name="GitChanges" component={GitChangesScreen} options={{ title: 'Изменения' }} />
           <Stack.Screen name="Chat" component={ChatScreen} options={{ title: 'Chat' }} />
           <Stack.Screen name="Share" component={ShareScreen} options={{ title: 'Поделиться' }} />
           <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />

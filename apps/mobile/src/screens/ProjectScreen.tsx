@@ -2,7 +2,7 @@ import React, { useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
-import { Plus } from 'lucide-react-native';
+import { GitBranch, Plus } from 'lucide-react-native';
 import { useBridge } from '../bridge/BridgeProvider';
 import { describeError } from '../bridge/errors';
 import { sessionTitle } from '../bridge/format';
@@ -11,7 +11,10 @@ import type { ScreenProps } from '../navigation/types';
 import { colors, radii, spacing, type, weight } from '../theme';
 import { SessionRow } from './SessionsScreen';
 
-/** One project: its sessions (from every client) + "New chat" that starts the agent in the project folder. */
+/**
+ * One project: its sessions (from every client) + "New chat" that starts the agent in the project
+ * folder. The header's «Изменения» opens the folder's uncommitted files (`GET /v1/git/status`).
+ */
 export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
   const { slug } = route.params;
   const name = route.params.name ?? slug;
@@ -22,8 +25,22 @@ export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
   const [creating, setCreating] = useState(false);
 
   useLayoutEffect(() => {
-    navigation.setOptions({ title: name });
-  }, [navigation, name]);
+    navigation.setOptions({
+      title: name,
+      headerRight: () => (
+        <Pressable
+          onPress={() => navigation.navigate('GitChanges', { slug, name })}
+          hitSlop={8}
+          style={styles.headerBtn}
+          accessibilityLabel="Show uncommitted changes"
+          testID="project-changes"
+        >
+          <GitBranch size={14} color={colors.accent} />
+          <Text style={styles.headerBtnText}>Изменения</Text>
+        </Pressable>
+      ),
+    });
+  }, [navigation, name, slug]);
 
   const load = useCallback(async () => {
     try {
@@ -119,6 +136,8 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   banner: { backgroundColor: colors.warnSoft, padding: spacing.sm, paddingHorizontal: spacing.md },
   bannerText: { color: colors.warnText, fontSize: type.meta, lineHeight: 18 },
+  headerBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: spacing.xs },
+  headerBtnText: { color: colors.accent, fontSize: type.meta, fontWeight: weight.semibold },
   sep: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
   empty: { padding: spacing.xl, alignItems: 'center' },
   emptyText: { color: colors.muted, fontSize: type.body, textAlign: 'center' },

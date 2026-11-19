@@ -10,6 +10,8 @@ import type {
   KanbanPage,
   KanbanTaskDetail,
   Health,
+  GitDiff,
+  GitStatus,
   MemoryResponse,
   ModelCatalog,
   Project,
@@ -53,6 +55,9 @@ export class BridgeError extends Error {
 export function isBridgeError(err: unknown): err is BridgeError {
   return err instanceof BridgeError;
 }
+
+/** Git answers only after the PC has run a few commands (10 s each) — its own budget is larger. */
+const GIT_TIMEOUT_MS = 30_000;
 
 export interface BridgeClientOptions {
   baseUrl: string;
@@ -224,6 +229,26 @@ export class BridgeClient {
   /** Disconnect this phone on the PC side too (token stops working). */
   revokeSelf(): Promise<{ ok: boolean }> {
     return this.request('POST', '/v1/device/revoke', {});
+  }
+
+  /**
+   * What is uncommitted in a project folder (`GET /v1/git/status`) — read-only on the PC: it runs
+   * `git status`/`rev-parse`/`rev-list` inside that folder and never writes to it. `repo: false`
+   * means the folder is not a git work tree at all.
+   */
+  gitStatus(project: string): Promise<GitStatus> {
+    const qs = new URLSearchParams({ project });
+    return this.request('GET', `/v1/git/status?${qs.toString()}`, undefined, true, GIT_TIMEOUT_MS);
+  }
+
+  /**
+   * The unified diff (`git diff -U3`) of everything uncommitted, or of one `path` inside the
+   * folder. The PC caps it at 200 KB and refuses a path outside the project folder.
+   */
+  gitDiff(project: string, path?: string): Promise<GitDiff> {
+    const qs = new URLSearchParams({ project });
+    if (path) qs.set('path', path);
+    return this.request('GET', `/v1/git/diff?${qs.toString()}`, undefined, true, GIT_TIMEOUT_MS);
   }
 
   /** A phone chat; with `project` the agent is told to work in that project's folder. */

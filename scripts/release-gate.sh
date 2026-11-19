@@ -21,6 +21,8 @@ STEPS=(
   # Server-side transcript mapping (state.db rows -> what the phone renders). stdlib only.
   "test:server-display|python3 server/phone_bridge/display_test.py"
   "test:server-artifacts|python3 server/phone_bridge/artifacts_test.py"
+  # Git view of a project folder: read-only status/diff (throwaway repos built with the real git).
+  "test:server-git|python3 server/phone_bridge/gitview_test.py"
   "test:server-search|python3 server/phone_bridge/search_test.py"
   # Long-term memory screen: read-only search over the brain vault (fixture vaults only).
   "test:server-memory|python3 server/phone_bridge/memory_test.py"

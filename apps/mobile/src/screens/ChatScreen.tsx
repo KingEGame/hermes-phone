@@ -20,6 +20,7 @@ import {
   ChevronDown,
   ChevronRight,
   FileText,
+  GitBranch,
   ImageIcon,
   Mic,
   Paperclip,
@@ -43,11 +44,13 @@ import type { Attachment, Message, ModelCatalog, SlashCommand } from '../bridge/
 import { Markdown } from '../components/Markdown';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { ArtifactSheet } from '../components/ArtifactSheet';
+import { GitDiffSheet } from '../components/GitDiffSheet';
 import { LiveFeed } from '../components/LiveFeed';
 import { ModelSheet } from '../components/ModelSheet';
 import { SlashPalette } from '../components/SlashPalette';
 import { useBridge } from '../bridge/BridgeProvider';
 import { fileName, toolPath } from '../bridge/artifacts';
+import { gitDiffTarget } from '../git/changes';
 import { buildTranscript, resumeCommand, sessionTitle, sourceLabel, toolsLabel, type ChatItem } from '../bridge/format';
 import { approvalsFor, findSessionByChat, liveFor, outboxFor, voiceFor, type LiveItem, type OutboxItem, type VoiceReply } from '../bridge/mirror';
 import { SEND_MODES, showStop, toggleMode, wrapSend, type SendMode } from '../chat/actions';
@@ -94,6 +97,8 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   const [listRef, setListRef] = useState<FlatList<Row> | null>(null);
   // The file a tool row's "Открыть" points at (null = closed).
   const [artifactPath, setArtifactPath] = useState<string | null>(null);
+  /** The diff a `git diff` tool row's «Показать» opened (null = closed; `path` null = whole project). */
+  const [diffTarget, setDiffTarget] = useState<{ path: string | null } | null>(null);
   const inputRef = useRef<TextInput>(null);
 
   const addFrom = async (pick: () => Promise<Attachment[]>) => {
@@ -632,6 +637,7 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
                 onDiscard={bridge.discard}
                 mediaSource={bridge.client.mediaSource}
                 onOpenArtifact={setArtifactPath}
+                onShowDiff={session?.project ? (path) => setDiffTarget({ path }) : undefined}
               />
             )}
             contentContainerStyle={styles.list}
@@ -805,6 +811,16 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
         onPicked={applyModel}
       />
       <ArtifactSheet path={artifactPath} client={bridge.client} onClose={() => setArtifactPath(null)} />
+      {session?.project ? (
+        <GitDiffSheet
+          visible={diffTarget !== null}
+          project={session.project.slug}
+          path={diffTarget?.path ?? null}
+          title={session.project.name}
+          client={bridge.client}
+          onClose={() => setDiffTarget(null)}
+        />
+      ) : null}
       {conv.phase !== 'idle' ? <ConversationOverlay state={conv} onExit={exitConversation} /> : null}
     </SafeAreaView>
   );
@@ -831,12 +847,15 @@ function RowView({
   onDiscard,
   mediaSource,
   onOpenArtifact,
+  onShowDiff,
 }: {
   row: Row;
   onRetry: (id: string) => Promise<void>;
   onDiscard: (id: string) => void;
   mediaSource: MediaSource;
   onOpenArtifact: (path: string) => void;
+  /** Present when this chat belongs to a project: a `git diff` tool row gets its «Показать». */
+  onShowDiff?: (path: string | null) => void;
 }) {
   if (row.kind === 'notice') {
     return (
@@ -846,7 +865,7 @@ function RowView({
     );
   }
   if (row.kind === 'tools') {
-    return <ToolsRow row={row} onOpenArtifact={onOpenArtifact} />;
+    return <ToolsRow row={row} onOpenArtifact={onOpenArtifact} onShowDiff={onShowDiff} />;
   }
   if (row.kind === 'live') {
     const l = row.live;
@@ -1029,9 +1048,11 @@ function ReasoningBlock({ text }: { text: string }) {
 function ToolsRow({
   row,
   onOpenArtifact,
+  onShowDiff,
 }: {
   row: Extract<ChatItem, { kind: 'tools' }>;
   onOpenArtifact: (path: string) => void;
+  onShowDiff?: (path: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const detail = row.calls.length > 0;
@@ -1053,12 +1074,29 @@ function ToolsRow({
         <View style={styles.toolDetails}>
           {row.calls.map((call, i) => {
             const file = toolPath(call.args);
+            const git = gitDiffTarget(call.args);
             return (
               <View key={`${call.name}-${i}`} style={styles.toolCall}>
                 <View style={styles.toolCallHead}>
                   <Text style={styles.toolName} numberOfLines={1}>
                     {call.name || 'tool'}
                   </Text>
+                  {git.isDiff && onShowDiff ? (
+                    <Pressable
+                      onPress={(e) => {
+                        // The row itself toggles; opening the diff must not collapse it.
+                        e.stopPropagation();
+                        onShowDiff(git.path);
+                      }}
+                      hitSlop={8}
+                      style={styles.toolOpen}
+                      accessibilityLabel={git.path ? `Show the diff of ${git.path}` : 'Show the diff'}
+                      testID={`tool-diff-${i}`}
+                    >
+                      <GitBranch size={12} color={colors.accent} />
+                      <Text style={styles.toolOpenText}>Показать</Text>
+                    </Pressable>
+                  ) : null}
                   {file ? (
                     <Pressable
                       onPress={(e) => {
