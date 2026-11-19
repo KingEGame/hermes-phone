@@ -4,6 +4,7 @@ import { SecurityCard } from '../components/SecurityCard';
 import { HubSwitcher, hubName } from '../components/HubSwitcher';
 import { appVersion, useBridge } from '../bridge/BridgeProvider';
 import { HermesSpeech } from '../../modules/hermes-speech';
+import { HermesWidget } from '../../modules/hermes-widget';
 import type { HubRecord } from '../bridge/pairing';
 import type { ScreenProps } from '../navigation/types';
 import { colors, radii, spacing, type, weight } from '../theme';
@@ -20,7 +21,29 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [renaming, setRenaming] = useState<HubRecord | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [widgetPlaced, setWidgetPlaced] = useState(false);
   const h = bridge.health;
+
+  useEffect(() => {
+    setWidgetPlaced(HermesWidget.available && HermesWidget.hasWidgets());
+  }, []);
+
+  /**
+   * Put the tile on the launcher. The request-pin API asks the launcher to show its own "add this
+   * widget?" prompt — the user still confirms there — so a `false` only means this launcher cannot
+   * be asked, and the note says how to add it by hand.
+   */
+  const addWidget = () => {
+    if (HermesWidget.hasWidgets()) {
+      setWidgetPlaced(true);
+      return;
+    }
+    if (HermesWidget.requestPin()) return;
+    Alert.alert(
+      'Add the widget by hand',
+      'Long-press an empty spot on your home screen, choose Widgets, then «Hermes: сессии и быстрые действия».',
+    );
+  };
 
   const check = async () => {
     setChecking(true);
@@ -237,6 +260,29 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
           {bridge.backgroundAvailable
             ? 'Keeps a quiet connection to the PC in use while the app is closed and notifies you when a chat from this phone gets an answer. Android shows a silent "connected" notification while it runs.'
             : 'Not available in this build.'}
+        </Text>
+      </View>
+
+      <Text style={styles.section}>Home screen</Text>
+      <View style={styles.card}>
+        <Pressable
+          style={styles.button}
+          onPress={addWidget}
+          disabled={!HermesWidget.available}
+          testID="pin-widget"
+        >
+          <Text style={styles.buttonText}>
+            {!HermesWidget.available
+              ? 'Not available in this build'
+              : widgetPlaced
+                ? 'Widget is on the home screen'
+                : 'Add widget to home screen'}
+          </Text>
+        </Pressable>
+        <Text style={styles.note}>
+          {HermesWidget.available
+            ? 'The tile shows how many sessions the PC is running right now and when it last did something, with «Новый чат» and «Диктовка» one tap away. Live while the background connection is on; ↻ asks the PC for a fresh picture. It never shows a reply text.'
+            : 'This build is missing the widget module, so the tile cannot be added here.'}
         </Text>
       </View>
 

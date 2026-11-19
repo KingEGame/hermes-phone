@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -26,6 +28,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -138,6 +141,15 @@ class HermesBridgeService : Service() {
   private val notified = HashMap<String, Long>()   // sessionId -> last message id already notified
   private var netCallback: ConnectivityManager.NetworkCallback? = null
 
+  // Home-screen widget (`modules/hermes-widget`): the same socket that feeds notifications also
+  // feeds the tile, so the count is live while the app is closed. Nothing is imported across the
+  // two modules — the picture leaves through WidgetContract.ACTION_STATE.
+  private val workingSessions = HashSet<String>()
+  private var widgetConnected = false
+  private var widgetKnown = false
+  private var widgetLastAt = 0L
+  private var widgetReceiver: BroadcastReceiver? = null
+
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onCreate() {
@@ -149,6 +161,9 @@ class HermesBridgeService : Service() {
     createChannels()
     goForeground(getString(R.string.hermes_bg_connecting))
     registerNetwork()
+    registerWidgetRefresh()
+    // Nothing is connected yet: the tile says so instead of showing the last picture forever.
+    pushWidget()
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -184,6 +199,16 @@ class HermesBridgeService : Service() {
         (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)
       } catch (_: Exception) {}
     }
+    widgetReceiver?.let {
+      try {
+        unregisterReceiver(it)
+      } catch (_: Exception) {}
+    }
+    widgetReceiver = null
+    // No socket any more: the tile must not keep claiming it is live.
+    widgetConnected = false
+    widgetKnown = false
+    pushWidget()
     super.onDestroy()
   }
 
@@ -215,6 +240,10 @@ class HermesBridgeService : Service() {
           }
           webSocket.send(hello.toString())
           updateOngoing(getString(R.string.hermes_bg_connected, cfg.pcName))
+          // The tile is live again, but the count is unknown until the snapshot lands.
+          widgetConnected = true
+          widgetKnown = false
+          pushWidget()
         }
       }
 
@@ -246,6 +275,10 @@ class HermesBridgeService : Service() {
     if (stopped) return
     val cfg = config ?: return
     ws = null
+    // The socket is down: a count from it would be a guess, so the tile stops claiming one.
+    widgetConnected = false
+    widgetKnown = false
+    pushWidget()
     urlIndex++
     val roundDone = urlIndex % cfg.urls.size == 0
     if (roundDone) failures++
@@ -280,26 +313,41 @@ class HermesBridgeService : Service() {
   private fun handle(text: String) {
     val ev = try { JSONObject(text) } catch (_: Exception) { return }
     when (ev.optString("type")) {
+      "status.snapshot" -> handleStatusSnapshot(ev)
       "session.updated" -> handleSessionUpdated(ev)
       "presence.updated" -> handlePresenceUpdated(ev)
     }
   }
 
-  private fun handlePresenceUpdated(ev: JSONObject) {
-    val state = ev.optString("state", "")
-    val block = ev.optString("current_block", "")
-    val label = when (state) {
-      "on_task" -> "\u25CF On task"
-      "off_task" -> "\u25CF Off task"
-      "waiting_approval" -> "\u25CF Needs approval"
-      "idle" -> "\u25CF Idle"
-      else -> "Mate"
+  /**
+   * The PC's own answer to "what is running right now": sent once per connection, before anything
+   * else, so the widget's count never has to be assembled from individual turns.
+   */
+  private fun handleStatusSnapshot(ev: JSONObject) {
+    val list = ev.optJSONArray("working") ?: JSONArray()
+    workingSessions.clear()
+    for (i in 0 until list.length()) {
+      val sid = list.optString(i)
+      if (sid.isNotEmpty()) workingSessions.add(sid)
     }
-    val note = if (block.isNotEmpty()) "$label \u2014 $block" else label
-    updateOngoing(note)
+    widgetKnown = true
+    pushWidget()
   }
 
   private fun handleSessionUpdated(ev: JSONObject) {
+    // Widget bookkeeping first: a turn starting or ending is the widget's whole point, and a reply
+    // that must not buzz (PC-side session, previews off) still changes the count and the activity.
+    val sid = ev.optString("sessionId")
+    when (ev.optString("status")) {
+      "working" -> if (sid.isNotEmpty()) workingSessions.add(sid)
+      "idle" -> workingSessions.remove(sid)
+    }
+    widgetLastAt = System.currentTimeMillis()
+    pushWidget()
+    maybeNotifyReply(ev)
+  }
+
+  private fun maybeNotifyReply(ev: JSONObject) {
     val msg = ev.optJSONObject("lastMessage") ?: return
     if (msg.optString("role") != "assistant") return
     val content = msg.optString("content").trim()
@@ -315,6 +363,65 @@ class HermesBridgeService : Service() {
     if (appInForeground) return
     val title = ev.optString("title").takeIf { it.isNotBlank() && it != "null" } ?: (config?.pcName ?: "Hermes")
     notifyReply(sid, title, content)
+  }
+
+  // widget -----------------------------------------------------------------------------------------
+  /**
+   * «Обновить» on the tile: the widget's own broadcast reaches this dynamic receiver too, so a tap
+   * asks the PC for a fresh picture (a new `status.snapshot`) instead of redrawing an old one.
+   */
+  private fun registerWidgetRefresh() {
+    val receiver = object : BroadcastReceiver() {
+      override fun onReceive(ctx: Context?, intent: Intent?) {
+        if (intent?.action != WidgetContract.ACTION_REFRESH) return
+        main.post {
+          if (stopped) return@post
+          urlIndex = 0
+          failures = 0
+          connect()
+        }
+      }
+    }
+    try {
+      if (Build.VERSION.SDK_INT >= 33) {
+        registerReceiver(receiver, IntentFilter(WidgetContract.ACTION_REFRESH), Context.RECEIVER_NOT_EXPORTED)
+      } else {
+        registerReceiver(receiver, IntentFilter(WidgetContract.ACTION_REFRESH))
+      }
+      widgetReceiver = receiver
+    } catch (e: Exception) {
+      Log.w(TAG, "widget receiver: ${e.message}")
+    }
+  }
+
+  /** Ship the picture to the widget module; it stores it and redraws every launcher tile. */
+  private fun pushWidget() {
+    val intent = Intent(WidgetContract.ACTION_STATE)
+      .setPackage(packageName)
+      .putExtra(WidgetContract.EXTRA_WORKING, workingSessions.size)
+      .putExtra(WidgetContract.EXTRA_LAST_AT, widgetLastAt)
+      .putExtra(WidgetContract.EXTRA_CONNECTED, widgetConnected)
+      .putExtra(WidgetContract.EXTRA_KNOWN, widgetKnown)
+      .putExtra(WidgetContract.EXTRA_PC, config?.pcName ?: "")
+    try {
+      sendBroadcast(intent)
+    } catch (e: Exception) {
+      Log.w(TAG, "widget push: ${e.message}")
+    }
+  }
+
+  private fun handlePresenceUpdated(ev: JSONObject) {
+    val state = ev.optString("state", "")
+    val block = ev.optString("current_block", "")
+    val label = when (state) {
+      "on_task" -> "\u25CF On task"
+      "off_task" -> "\u25CF Off task"
+      "waiting_approval" -> "\u25CF Needs approval"
+      "idle" -> "\u25CF Idle"
+      else -> "Mate"
+    }
+    val note = if (block.isNotEmpty()) "$label \u2014 $block" else label
+    updateOngoing(note)
   }
 
   private fun notifyReply(sessionId: String, title: String, content: String) {

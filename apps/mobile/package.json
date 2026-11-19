@@ -9,7 +9,7 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "npm run typecheck && node --import tsx --test src/bridge/bridge.test.ts src/bridge/messageQueue.test.ts src/bridge/pairing.test.ts src/bridge/artifacts.test.ts src/bridge/reasoning.test.ts src/bridge/drafts.test.ts src/chat/format.test.ts src/chat/markdown.test.ts src/chat/slash.test.ts src/chat/actions.test.ts src/chat/status.test.ts src/chat/home.test.ts src/chat/conversation.test.ts src/cron/format.test.ts src/git/changes.test.ts src/kanban/format.test.ts src/navigation/quick.test.ts src/search/results.test.ts src/memory/results.test.ts src/security/lock-policy.test.ts src/settings/prefs.test.ts src/share/payload.test.ts src/share/targets.test.ts",
+    "test": "npm run typecheck && node --import tsx --test src/bridge/bridge.test.ts src/bridge/messageQueue.test.ts src/bridge/pairing.test.ts src/bridge/artifacts.test.ts src/bridge/reasoning.test.ts src/bridge/drafts.test.ts src/chat/format.test.ts src/chat/markdown.test.ts src/chat/slash.test.ts src/chat/actions.test.ts src/chat/status.test.ts src/chat/home.test.ts src/chat/conversation.test.ts src/cron/format.test.ts src/git/changes.test.ts src/kanban/format.test.ts src/navigation/quick.test.ts src/search/results.test.ts src/memory/results.test.ts src/security/lock-policy.test.ts src/settings/prefs.test.ts src/share/payload.test.ts src/share/targets.test.ts src/widget/status.test.ts",
     "smoke": "npm run typecheck",
     "e2e": "bash scripts/e2e-bridge.sh",
     "live:hubs": "bash scripts/live-multi-hub.sh",
@@ -21,7 +21,8 @@
     "live:conversation": "bash scripts/live-conversation.sh",
     "live:memory": "bash scripts/live-memory.sh",
     "live:git": "bash scripts/live-git.sh",
-    "live:privacy": "bash scripts/live-privacy.sh"
+    "live:privacy": "bash scripts/live-privacy.sh",
+    "live:widget": "bash scripts/live-widget.sh"
   },
   "dependencies": {
     "@react-navigation/native": "^7.1.17",

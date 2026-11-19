@@ -5,6 +5,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { HermesBackground } from '../../modules/hermes-background';
+import { HermesWidget } from '../../modules/hermes-widget';
 import Constants from 'expo-constants';
 import { BridgeClient, isBridgeError, newClientMessageId } from './client';
 import {
@@ -23,6 +24,7 @@ import {
 } from './mirror';
 import { flushQueue, restoreQueue, type DeliveryResult, type QueueItem } from './messageQueue';
 import { loadMessageQueue, saveMessageQueue, clearMessageQueue } from './messageQueueStore';
+import { stateFromMirror } from '../widget/status';
 import {
   forgetHub,
   hubKeyFor,
@@ -498,10 +500,23 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     setBgNotify(on);
   }, []);
 
+  // Home-screen widget: while the app is open it pushes the same picture the background service
+  // pushes from its own socket, so the tile follows whichever one is alive. The key keeps a
+  // streamed frame (a live update that changes nothing here) from touching native storage.
+  const widgetState = stateFromMirror(mirror, socketState === 'open', pairing.pcName ?? '');
+  const widgetKey = `${widgetState.working}|${widgetState.lastAt}|${widgetState.connected}|${widgetState.known}|${widgetState.pcName}`;
+  useEffect(() => {
+    if (!HermesWidget.available) return;
+    HermesWidget.setState(widgetState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [widgetKey]);
+
   useEffect(() => {
     const sub = AppState.addEventListener('change', (st) => {
       HermesBackground.setForeground(st === 'active');
       if (st !== 'active') return;
+      // «N мин назад» on the home screen went stale while the app was away.
+      HermesWidget.refresh();
       // Back in the app: networks may have changed (home Wi-Fi ↔ mobile + Tailscale).
       void reresolve().then(() => socketRef.current?.kick());
     });

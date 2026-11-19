@@ -46,6 +46,12 @@ flowchart LR
   keeps one quiet WebSocket to the bridge and notifies when a chat from the phone gets its answer; tapping opens
   the chat. It reconnects on network changes, after reboot and app updates, and stops when the phone is
   unpaired or revoked. Toggle: Settings → Notifications. No Google/Firebase involved.
+- **Home-screen widget.** `modules/hermes-widget` (Kotlin `AppWidgetProvider`) shows the PC's own picture —
+  «3 сессии работают» + when it last did something — with «Новый чат» and «Диктовка» one tap away
+  (`hermes-phone://quick/…`, the same links the launcher shortcuts fire) and ↻ to ask for a fresh snapshot.
+  Fed by the background service's socket while the app is closed and by the app itself while it is open;
+  when the socket is gone it says «Нет связи с ПК» instead of showing a stale count. Add it from
+  Settings → Home screen (or long-press the app icon → Widgets).
 - **Project chats work in the project folder.** Besides the prompt section, a `pre_tool_call` hook sets the
   project folder as the session's working directory on the first tool call (terminal and file tools resolve
   against it; the agent can still `cd` elsewhere).

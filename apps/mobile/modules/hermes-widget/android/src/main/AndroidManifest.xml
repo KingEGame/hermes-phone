@@ -1,0 +1,20 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- The home-screen widget. Not exported: the system still delivers APPWIDGET_UPDATE (an
+         explicit component broadcast), while the state/refresh broadcasts come from this app only
+         (the background service and the widget's own buttons). -->
+    <receiver
+      android:name="expo.modules.hermeswidget.HermesWidgetProvider"
+      android:exported="false"
+      android:label="@string/hermes_widget_name">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+        <action android:name="expo.modules.hermeswidget.STATE" />
+        <action android:name="expo.modules.hermeswidget.REFRESH" />
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/hermes_widget_info" />
+    </receiver>
+  </application>
+</manifest>
