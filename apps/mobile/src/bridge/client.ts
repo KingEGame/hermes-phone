@@ -303,6 +303,56 @@ export class BridgeClient {
     return this.request('POST', `/v1/approvals/${encodeURIComponent(id)}`, text ? { choice, text } : { choice });
   }
 
+  /**
+   * Image/raw source for the file a tool call pointed at. `source=tool` is what lets the PC serve
+   * its own cache (paths that came out of stored tool arguments), never an arbitrary file.
+   */
+  artifactSource(path: string): { uri: string; headers: Record<string, string> } {
+    const qs = new URLSearchParams({ path, mode: 'raw', source: 'tool' });
+    return {
+      uri: `${this.baseUrl}/v1/artifact?${qs.toString()}`,
+      headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+    };
+  }
+
+  /** Text preview of an artifact (the PC caps it at 200 KB and answers 413 above that). */
+  async artifactText(path: string): Promise<string> {
+    if (!this.baseUrl) throw new BridgeError(0, 'NO_ADDRESS', 'PC address is not set');
+    if (!this.token) throw new BridgeError(401, 'NOT_PAIRED', 'This phone is not paired');
+    const qs = new URLSearchParams({ path, mode: 'text', source: 'tool' });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}/v1/artifact?${qs.toString()}`, {
+        method: 'GET',
+        headers: { Accept: 'text/plain', Authorization: `Bearer ${this.token}` },
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      const aborted = (err as { name?: string } | null)?.name === 'AbortError';
+      throw new BridgeError(
+        0,
+        aborted ? 'TIMEOUT' : 'UNREACHABLE',
+        aborted ? `No answer from the PC in ${Math.round(this.timeoutMs / 1000)}s` : String(err),
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    const body = await res.text();
+    if (!res.ok) {
+      let json: { error?: { code?: string; message?: string } } | null = null;
+      try {
+        json = JSON.parse(body);
+      } catch {
+        json = null;
+      }
+      const e = json?.error;
+      throw new BridgeError(res.status, e?.code ?? `HTTP_${res.status}`, e?.message ?? (body.slice(0, 200) || res.statusText));
+    }
+    return body;
+  }
+
   /** Image source for a transcript attachment: the bridge serves Hermes cache files, auth via header. */
   mediaSource(path: string): { uri: string; headers: Record<string, string> } {
     return {

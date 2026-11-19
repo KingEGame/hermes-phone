@@ -20,6 +20,7 @@ STEPS=(
   "test:release-scripts|node --test scripts/release-scripts.test.mjs"
   # Server-side transcript mapping (state.db rows -> what the phone renders). stdlib only.
   "test:server-display|python3 server/phone_bridge/display_test.py"
+  "test:server-artifacts|python3 server/phone_bridge/artifacts_test.py"
   "test:server-search|python3 server/phone_bridge/search_test.py"
   "test:server-approvals|python3 server/phone_bridge/approvals_test.py"
   # T16+: a release must embed the PC's real bridge root CA, never the placeholder.

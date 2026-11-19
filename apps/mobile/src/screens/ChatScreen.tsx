@@ -37,10 +37,12 @@ import { draftKey, getDraft, setDraft as rememberDraft } from '../bridge/drafts'
 import type { Attachment, Message, ModelCatalog, SlashCommand } from '../bridge/types';
 import { Markdown } from '../components/Markdown';
 import { ApprovalCard } from '../components/ApprovalCard';
+import { ArtifactSheet } from '../components/ArtifactSheet';
 import { LiveFeed } from '../components/LiveFeed';
 import { ModelSheet } from '../components/ModelSheet';
 import { SlashPalette } from '../components/SlashPalette';
 import { useBridge } from '../bridge/BridgeProvider';
+import { fileName, toolPath } from '../bridge/artifacts';
 import { buildTranscript, resumeCommand, sessionTitle, sourceLabel, toolsLabel, type ChatItem } from '../bridge/format';
 import { approvalsFor, findSessionByChat, liveFor, outboxFor, type LiveItem, type OutboxItem } from '../bridge/mirror';
 import { SEND_MODES, showStop, toggleMode, wrapSend, type SendMode } from '../chat/actions';
@@ -73,6 +75,8 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [listRef, setListRef] = useState<FlatList<Row> | null>(null);
+  // The file a tool row's "Открыть" points at (null = closed).
+  const [artifactPath, setArtifactPath] = useState<string | null>(null);
   const inputRef = useRef<TextInput>(null);
 
   const addFrom = async (pick: () => Promise<Attachment[]>) => {
@@ -349,7 +353,13 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
             renderItem={({ item }) => (
-              <RowView row={item} onRetry={bridge.retry} onDiscard={bridge.discard} mediaSource={bridge.client.mediaSource} />
+              <RowView
+                row={item}
+                onRetry={bridge.retry}
+                onDiscard={bridge.discard}
+                mediaSource={bridge.client.mediaSource}
+                onOpenArtifact={setArtifactPath}
+              />
             )}
             contentContainerStyle={styles.list}
             ListHeaderComponent={working ? <WorkingRow /> : null}
@@ -515,6 +525,7 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
         onClose={() => setModelSheet(false)}
         onPicked={applyModel}
       />
+      <ArtifactSheet path={artifactPath} client={bridge.client} onClose={() => setArtifactPath(null)} />
     </SafeAreaView>
   );
 }
@@ -539,11 +550,13 @@ function RowView({
   onRetry,
   onDiscard,
   mediaSource,
+  onOpenArtifact,
 }: {
   row: Row;
   onRetry: (id: string) => Promise<void>;
   onDiscard: (id: string) => void;
   mediaSource: (path: string) => { uri: string; headers: Record<string, string> };
+  onOpenArtifact: (path: string) => void;
 }) {
   if (row.kind === 'notice') {
     return (
@@ -553,7 +566,7 @@ function RowView({
     );
   }
   if (row.kind === 'tools') {
-    return <ToolsRow row={row} />;
+    return <ToolsRow row={row} onOpenArtifact={onOpenArtifact} />;
   }
   if (row.kind === 'live') {
     const l = row.live;
@@ -662,7 +675,13 @@ function ReasoningBlock({ text }: { text: string }) {
   );
 }
 
-function ToolsRow({ row }: { row: Extract<ChatItem, { kind: 'tools' }> }) {
+function ToolsRow({
+  row,
+  onOpenArtifact,
+}: {
+  row: Extract<ChatItem, { kind: 'tools' }>;
+  onOpenArtifact: (path: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   const detail = row.calls.length > 0;
   return (
@@ -681,21 +700,44 @@ function ToolsRow({ row }: { row: Extract<ChatItem, { kind: 'tools' }> }) {
       </View>
       {open ? (
         <View style={styles.toolDetails}>
-          {row.calls.map((call, i) => (
-            <View key={`${call.name}-${i}`} style={styles.toolCall}>
-              <Text style={styles.toolName}>{call.name || 'tool'}</Text>
-              {call.args ? (
-                <Text style={styles.toolCode} numberOfLines={6}>
-                  {prettyArgs(call.args)}
-                </Text>
-              ) : null}
-              {row.results[i] ? (
-                <Text style={styles.toolResult} numberOfLines={8}>
-                  {row.results[i]}
-                </Text>
-              ) : null}
-            </View>
-          ))}
+          {row.calls.map((call, i) => {
+            const file = toolPath(call.args);
+            return (
+              <View key={`${call.name}-${i}`} style={styles.toolCall}>
+                <View style={styles.toolCallHead}>
+                  <Text style={styles.toolName} numberOfLines={1}>
+                    {call.name || 'tool'}
+                  </Text>
+                  {file ? (
+                    <Pressable
+                      onPress={(e) => {
+                        // The row itself toggles; opening a file must not collapse it.
+                        e.stopPropagation();
+                        onOpenArtifact(file);
+                      }}
+                      hitSlop={8}
+                      style={styles.toolOpen}
+                      accessibilityLabel={`Open ${fileName(file)}`}
+                      testID={`tool-open-${i}`}
+                    >
+                      <FileText size={12} color={colors.accent} />
+                      <Text style={styles.toolOpenText}>Открыть</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+                {call.args ? (
+                  <Text style={styles.toolCode} numberOfLines={6}>
+                    {prettyArgs(call.args)}
+                  </Text>
+                ) : null}
+                {row.results[i] ? (
+                  <Text style={styles.toolResult} numberOfLines={8}>
+                    {row.results[i]}
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })}
         </View>
       ) : null}
     </Pressable>
@@ -783,7 +825,10 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
   },
   toolCall: { gap: 2 },
-  toolName: { fontSize: 12, fontWeight: weight.semibold, color: colors.text },
+  toolCallHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  toolName: { flex: 1, fontSize: 12, fontWeight: weight.semibold, color: colors.text },
+  toolOpen: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 6, paddingVertical: 2 },
+  toolOpenText: { fontSize: 11, color: colors.accent, fontWeight: weight.semibold },
   toolCode: {
     fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
     fontSize: 11,

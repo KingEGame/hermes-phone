@@ -218,6 +218,42 @@ describe('client', () => {
     const c = new BridgeClient({ baseUrl: 'http://pc:8097', fetchImpl: fakeFetch(200, {}) as typeof fetch });
     await assert.rejects(c.sessions(), (e: unknown) => e instanceof BridgeError && e.code === 'NOT_PAIRED');
   });
+
+  it('builds the artifact URL that lets the PC serve a tool-call file', () => {
+    const c = new BridgeClient({ baseUrl: 'http://pc:8097', token: 'tok' });
+    const src = c.artifactSource('/home/u/shot 1.png');
+    const url = new URL(src.uri);
+    assert.equal(url.pathname, '/v1/artifact');
+    assert.equal(url.searchParams.get('path'), '/home/u/shot 1.png');
+    assert.equal(url.searchParams.get('mode'), 'raw');
+    assert.equal(url.searchParams.get('source'), 'tool');
+    assert.equal(src.headers.Authorization, 'Bearer tok');
+  });
+
+  it('reads an artifact as text and surfaces the PC refusal', async () => {
+    const seen: { url?: string; init?: RequestInit } = {};
+    const c = new BridgeClient({
+      baseUrl: 'http://pc:8097',
+      token: 'tok',
+      fetchImpl: fakeFetch(200, 'file body', seen) as typeof fetch,
+    });
+    assert.equal(await c.artifactText('/home/u/a.md'), 'file body');
+    const url = new URL(seen.url!);
+    assert.equal(url.pathname, '/v1/artifact');
+    assert.equal(url.searchParams.get('mode'), 'text');
+    assert.equal(url.searchParams.get('source'), 'tool');
+    assert.equal((seen.init!.headers as Record<string, string>).Authorization, 'Bearer tok');
+
+    const big = new BridgeClient({
+      baseUrl: 'http://pc:8097',
+      token: 'tok',
+      fetchImpl: fakeFetch(413, { error: { code: 'TOO_LARGE', message: 'file is too large to preview' } }) as typeof fetch,
+    });
+    await assert.rejects(
+      big.artifactText('/home/u/big.txt'),
+      (e: unknown) => e instanceof BridgeError && e.status === 413 && e.code === 'TOO_LARGE',
+    );
+  });
 });
 
 describe('errors & pairing payload', () => {

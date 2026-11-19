@@ -56,11 +56,13 @@ except ImportError:  # loaded as a top-level module (tests)
 
 try:
     from . import approvals as phone_approvals
+    from . import artifacts as phone_artifacts
     from . import catalog as command_catalog
     from . import display as message_display
     from . import search as phone_search
 except ImportError:  # loaded as a top-level module (tests)
     import approvals as phone_approvals  # type: ignore[no-redef]
+    import artifacts as phone_artifacts  # type: ignore[no-redef]
     import catalog as command_catalog  # type: ignore[no-redef]
     import display as message_display  # type: ignore[no-redef]
     import search as phone_search  # type: ignore[no-redef]
@@ -675,6 +677,7 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_get("/v1/models", self._h_models)
             r.add_post("/v1/model", self._h_set_model)
             r.add_get("/v1/media", self._h_media)
+            r.add_get("/v1/artifact", self._h_artifact)
             r.add_get("/v1/pending", self._h_pending)
             r.add_post("/v1/approvals/{aid}", self._h_resolve_approval)
             r.add_get("/v1/search", self._h_search)
@@ -1321,6 +1324,30 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         except OSError:
             return self._err(404, "NOT_FOUND", "no such file")
         return web.FileResponse(target)
+
+    async def _h_artifact(self, request: "web.Request") -> "web.Response":
+        """Preview the file a tool call pointed at (project folders; cache only from tool args).
+
+        ``mode=text`` (default) answers ``text/plain`` capped at 200 KB; ``mode=raw`` (and any
+        image) streams the file. The phone sends ``source=tool`` because the path came out of a
+        stored tool call — that is what unlocks the gateway cache, never a hand-typed path.
+        """
+        raw = str(request.query.get("path") or "").strip()
+        mode = (request.query.get("mode") or "text").strip().lower()
+        if mode not in ("text", "raw"):
+            return self._err(400, "VALIDATION_ERROR", "mode must be text or raw")
+        from_tool = (request.query.get("source") or "").strip().lower() == "tool"
+        roots = [f for p in await asyncio.to_thread(self._projects.list) for f in (p.get("folders") or [])]
+        try:
+            target = await asyncio.to_thread(phone_artifacts.resolve, raw, roots, allow_cache=from_tool)
+            if mode == "raw" or phone_artifacts.is_image(target):
+                if await asyncio.to_thread(phone_artifacts.file_size, target) > MAX_UPLOAD_BYTES:
+                    return self._err(413, "TOO_LARGE", "file is too large to preview")
+                return web.FileResponse(target)
+            body = await asyncio.to_thread(phone_artifacts.read_text, target)
+        except phone_artifacts.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        return web.Response(text=body, content_type="text/plain", charset="utf-8")
 
     async def _h_pending(self, request: "web.Request") -> "web.Response":
         """Cards still waiting for a tap (reconnect-safe: the app re-reads this on every hello)."""

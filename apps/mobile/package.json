@@ -9,7 +9,7 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "npm run typecheck && node --import tsx --test src/bridge/bridge.test.ts src/bridge/drafts.test.ts src/chat/format.test.ts src/chat/markdown.test.ts src/chat/slash.test.ts src/chat/actions.test.ts src/search/results.test.ts src/security/lock-policy.test.ts",
+    "test": "npm run typecheck && node --import tsx --test src/bridge/bridge.test.ts src/bridge/artifacts.test.ts src/bridge/drafts.test.ts src/chat/format.test.ts src/chat/markdown.test.ts src/chat/slash.test.ts src/chat/actions.test.ts src/search/results.test.ts src/security/lock-policy.test.ts",
     "smoke": "npm run typecheck",
     "e2e": "bash scripts/e2e-bridge.sh"
   },

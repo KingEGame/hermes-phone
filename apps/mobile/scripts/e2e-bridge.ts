@@ -63,6 +63,22 @@ async function main() {
     check('read history of a PC session', mp.messages.length > 0 && typeof mp.messages[0]!.id === 'number', `${mp.messages.length} msgs`);
   }
 
+  // Artifacts (tool-row "Открыть"): the PC only serves project folders + its own cache, and the
+  // app's client must turn its refusals into typed errors rather than HTML.
+  const outside = await client
+    .artifactText('/etc/passwd')
+    .then(() => 'served', (e) => `${e.code}:${e.status}`);
+  check('artifact refuses a file outside projects and cache', outside === 'FORBIDDEN:403', outside);
+  const gone = await client
+    .artifactText(`~/.hermes/cache/e2e-missing-${Date.now()}.txt`)
+    .then(() => 'served', (e) => `${e.code}:${e.status}`);
+  check('artifact 404s a missing cache file', gone === 'NOT_FOUND:404', gone);
+  const src = client.artifactSource('/home/u/proj/shot 1.png');
+  const srcUrl = new URL(src.uri);
+  check('artifact image source points at /v1/artifact?mode=raw',
+    srcUrl.pathname === '/v1/artifact' && srcUrl.searchParams.get('mode') === 'raw'
+    && srcUrl.searchParams.get('source') === 'tool' && !!src.headers.Authorization);
+
   const states: string[] = [];
   const sock = new BridgeSocket({
     baseUrl: baseUrl!,

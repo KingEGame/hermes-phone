@@ -436,6 +436,54 @@ async def main() -> int:
             fd2 = aiohttp.FormData(); fd2.add_field("file", b"<html>not an image</html>", filename="x.png", content_type="image/png")
             bad = await http.post(f"{base}/v1/chats/{chat}/messages", headers=H, data=fd2)
             check("fake image rejected", bad.status == 400, str(bad.status))
+
+            # ---- artifacts: the file a tool call pointed at (project folders; cache only from tool args) ----
+            art = real_dir / "artifacts"; art.mkdir()
+            notes = art / "notes.md"; notes.write_text("# Notes\nartifact-body ✓\n")
+            shot = art / "shot.png"; shot.write_bytes(_png())
+            big = art / "big.txt"; big.write_bytes(b"x" * (200 * 1024 + 1))
+            outside = tmp / "outside-artifact.txt"; outside.write_text("secret\n")
+            escape = art / "escape.txt"; escape.symlink_to(outside)
+            cache_dir = tmp / "cache"; cache_dir.mkdir()
+            cached = cache_dir / "tool-output.txt"; cached.write_text("cached tool output\n")
+            os.environ["PHONE_BRIDGE_CACHE_DIR"] = str(cache_dir)
+
+            art_ok = await http.get(f"{base}/v1/artifact", headers=H, params={"path": str(notes)})
+            check("artifact serves a project file as text",
+                  art_ok.status == 200 and "artifact-body" in await art_ok.text()
+                  and art_ok.headers.get("Content-Type", "").startswith("text/plain"), str(art_ok.status))
+            art_img = await http.get(f"{base}/v1/artifact", headers=H,
+                                     params={"path": str(shot), "mode": "text"})
+            check("an image is served as a file even in text mode",
+                  art_img.status == 200 and art_img.headers.get("Content-Type", "").startswith("image/"),
+                  f"{art_img.status} {art_img.headers.get('Content-Type')}")
+            art_raw = await http.get(f"{base}/v1/artifact", headers=H,
+                                     params={"path": str(notes), "mode": "raw"})
+            check("mode=raw streams the file", art_raw.status == 200 and await art_raw.read() == notes.read_bytes(),
+                  str(art_raw.status))
+            art_out = await http.get(f"{base}/v1/artifact", headers=H, params={"path": "/etc/passwd"})
+            check("artifact refuses files outside the project folders", art_out.status == 403, str(art_out.status))
+            art_dots = await http.get(f"{base}/v1/artifact", headers=H,
+                                      params={"path": str(real_dir / ".." / "outside-artifact.txt")})
+            check("dot-dot never leaves the root", art_dots.status == 403, str(art_dots.status))
+            art_link = await http.get(f"{base}/v1/artifact", headers=H, params={"path": str(escape)})
+            check("a symlink pointing outside the root is refused", art_link.status == 403, str(art_link.status))
+            art_404 = await http.get(f"{base}/v1/artifact", headers=H, params={"path": str(art / "missing.txt")})
+            check("missing artifact -> 404", art_404.status == 404, str(art_404.status))
+            art_big = await http.get(f"{base}/v1/artifact", headers=H, params={"path": str(big)})
+            check("text over 200 KB -> 413", art_big.status == 413, str(art_big.status))
+            art_cache_plain = await http.get(f"{base}/v1/artifact", headers=H, params={"path": str(cached)})
+            check("cache file without a tool origin -> 403", art_cache_plain.status == 403, str(art_cache_plain.status))
+            art_cache = await http.get(f"{base}/v1/artifact", headers=H,
+                                       params={"path": str(cached), "source": "tool"})
+            check("tool-arg cache file is served",
+                  art_cache.status == 200 and "cached tool output" in await art_cache.text(), str(art_cache.status))
+            art_mode = await http.get(f"{base}/v1/artifact", headers=H,
+                                      params={"path": str(notes), "mode": "nope"})
+            check("garbage mode -> 400", art_mode.status == 400, str(art_mode.status))
+            art_anon = await http.get(f"{base}/v1/artifact", params={"path": str(notes)})
+            check("artifact requires a paired device", art_anon.status == 401, str(art_anon.status))
+
             empty = await http.post(f"{base}/v1/chats/{chat}/messages", headers=H, json={"text": " "})
             check("empty message rejected", empty.status == 400, str(empty.status))
             dup = await (await http.post(f"{base}/v1/chats/{chat}/messages", headers=H,
