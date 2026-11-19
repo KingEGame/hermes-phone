@@ -61,7 +61,7 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
         style: 'destructive',
         onPress: async () => {
           const more = await bridge.unpair().catch(() => false);
-          navigation.reset({ index: 0, routes: [{ name: more ? 'Sessions' : 'Pair' }] });
+          navigation.reset({ index: 0, routes: [{ name: more ? 'Home' : 'Pair' }] });
         },
       },
     ]);

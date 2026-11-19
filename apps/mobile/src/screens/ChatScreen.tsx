@@ -245,6 +245,21 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   // Stop dictation when leaving the screen.
   useEffect(() => () => HermesSpeech.cancel(), []);
 
+  /**
+   * Home's «Диктовка» opens a fresh chat with the mic already running. The start is deferred one
+   * frame so the screen is mounted (and the permission dialog has somewhere to land); a ref keeps
+   * it to once per visit even though `toggleDictation` changes identity as the draft grows.
+   */
+  const dictateStarted = useRef(false);
+  const startDictation = useRef(toggleDictation);
+  startDictation.current = toggleDictation;
+  useEffect(() => {
+    if (!route.params.dictate || dictateStarted.current) return;
+    dictateStarted.current = true;
+    const t = setTimeout(() => void startDictation.current(), 400);
+    return () => clearTimeout(t);
+  }, [route.params.dictate]);
+
   // A phone chat turns into a session once the Gateway picks up the first message.
   useEffect(() => {
     if (sessionId || !chatId) return;

@@ -70,7 +70,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
         if (!st || st.status === 'pending') continue;
         if (st.status === 'approved') {
           await bridge.completePairing(pc.url, st);
-          navigation.reset({ index: 0, routes: [{ name: 'Sessions' }] });
+          navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
           return;
         }
         setError(st.status === 'denied' ? `${pc.name} declined this phone.` : 'The request expired — try again.');
@@ -110,7 +110,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
         appVersion: appVersion(),
       });
       await bridge.completePairing(baseUrl, res);
-      navigation.reset({ index: 0, routes: [{ name: 'Sessions' }] });
+      navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
     } catch (err) {
       setError(describeError(err, route.params?.name));
     } finally {

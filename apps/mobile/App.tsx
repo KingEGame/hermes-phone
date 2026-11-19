@@ -9,6 +9,7 @@ import { LockGate } from './src/components/LockGate';
 import type { RootStackParamList } from './src/navigation/types';
 import { ChatScreen } from './src/screens/ChatScreen';
 import { CronScreen } from './src/screens/CronScreen';
+import { HomeScreen } from './src/screens/HomeScreen';
 import { MateScreen } from './src/screens/MateScreen';
 import { PairScreen } from './src/screens/PairScreen';
 import { ProjectScreen } from './src/screens/ProjectScreen';
@@ -29,6 +30,7 @@ const linking: LinkingOptions<RootStackParamList> = {
   config: {
     screens: {
       Pair: 'pair',
+      Home: 'home',
       Sessions: 'sessions',
       Search: 'search',
       Projects: 'projects',
@@ -68,7 +70,7 @@ function Root() {
       <StatusBar style="dark" />
       <LockGate>
         <Stack.Navigator
-          initialRouteName={bridge.pairing.token ? 'Sessions' : 'Pair'}
+          initialRouteName={bridge.pairing.token ? 'Home' : 'Pair'}
           screenOptions={{
             headerStyle: { backgroundColor: colors.surface },
             headerTintColor: colors.text,
@@ -76,7 +78,9 @@ function Root() {
           }}
         >
           <Stack.Screen name="Pair" component={PairScreen} options={{ headerShown: false }} />
-          <Stack.Screen name="Sessions" component={SessionsScreen} options={{ title: 'Hermes' }} />
+          {/* Home draws its own status header (PC name, Live, hub switcher) — no stack header on top. */}
+          <Stack.Screen name="Home" component={HomeScreen} options={{ headerShown: false }} />
+          <Stack.Screen name="Sessions" component={SessionsScreen} options={{ title: 'Все чаты' }} />
           <Stack.Screen name="Search" component={SearchScreen} options={{ title: 'Search' }} />
           <Stack.Screen name="Projects" component={ProjectsScreen} options={{ title: 'Projects' }} />
           <Stack.Screen name="Project" component={ProjectScreen} options={{ title: 'Project' }} />

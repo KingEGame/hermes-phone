@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ChevronDown, Clock, FolderOpen, HelpCircle, Plus, Search as SearchIcon, Settings, Smartphone } from 'lucide-react-native';
+import { ChevronDown, Clock, FolderOpen, HelpCircle, House, Plus, Search as SearchIcon, Settings, Smartphone } from 'lucide-react-native';
 import { useBridge, type Connection } from '../bridge/BridgeProvider';
 import { oneLine, relativeTime, sessionTitle, sourceLabel } from '../bridge/format';
 import type { Session } from '../bridge/types';
@@ -64,6 +64,17 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
           </Pressable>
         </View>
       ),
+      // Reached from Home the stack has a back arrow; opened by deep link (`hermes-phone://sessions`)
+      // it does not, so a Home button stands in for it instead of leaving the user stranded.
+      ...(navigation.canGoBack()
+        ? {}
+        : {
+            headerLeft: () => (
+              <Pressable onPress={() => navigation.navigate('Home')} hitSlop={10} testID="sessions-home">
+                <House size={22} color={colors.text} />
+              </Pressable>
+            ),
+          }),
     });
   }, [navigation, bridge.pairing.pcName, bridge.hubs.length, conn.label, conn.color]);
 
