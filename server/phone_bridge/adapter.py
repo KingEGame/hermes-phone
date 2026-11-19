@@ -58,10 +58,12 @@ try:
     from . import approvals as phone_approvals
     from . import catalog as command_catalog
     from . import display as message_display
+    from . import search as phone_search
 except ImportError:  # loaded as a top-level module (tests)
     import approvals as phone_approvals  # type: ignore[no-redef]
     import catalog as command_catalog  # type: ignore[no-redef]
     import display as message_display  # type: ignore[no-redef]
+    import search as phone_search  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
 
@@ -397,6 +399,40 @@ class StateReader:
                              (after, limit)).fetchall()
         return self._msgs(self._dedupe_by_uid(list(rows)))
 
+    def search(self, query: str, limit: int, session_id: Optional[str] = None) -> list[dict[str, Any]]:
+        """Best matches for ``query`` across every session, word index first, then trigram substrings.
+
+        The two indexes overlap (a message can contain both whole words and the substring), so
+        hits are deduped by ``messages.id``: the word hit wins, because BM25 over whole words is
+        the more precise signal and its snippet is the one worth showing. A single broken index
+        (schema drift, missing table) must not take the whole feature down, hence the per-index
+        ``except``.
+        """
+        word_query = phone_search.escape_word_query(query)
+        trigram_query = phone_search.escape_trigram_query(query)
+        if not word_query and not trigram_query:
+            return []
+        with self._conn() as c:
+            paths = phone_search.path_cols(self._session_cols(c))
+            hide_compacted = "_compressed_summary" in {r["name"] for r in c.execute("PRAGMA table_info(messages)")}
+        rows: list[dict[str, Any]] = []
+        with self._conn() as c:
+            for index, match, tokens in (
+                    (phone_search.INDEX_WORD, word_query, phone_search.WORD_SNIPPET_TOKENS),
+                    (phone_search.INDEX_TRIGRAM, trigram_query, phone_search.TRIGRAM_SNIPPET_TOKENS)):
+                if not match:
+                    continue
+                sql = phone_search.build_search_sql(
+                    index, path_cols=paths, with_session=bool(session_id), hidden_sources=HIDDEN_SOURCES,
+                    hide_compacted=hide_compacted, snippet_tokens=tokens)
+                params = phone_search.search_params(match, limit, session=session_id,
+                                                    hidden_sources=HIDDEN_SOURCES)
+                try:
+                    rows.extend(dict(r) for r in c.execute(sql, params))
+                except sqlite3.Error as e:
+                    logger.warning("[phone] search on %s failed: %s", index, e)
+        return phone_search.dedupe_by_message(rows)[:limit]
+
 
 # ── T16: tus upload store ────────────────────────────────────────────────────
 
@@ -641,6 +677,7 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_get("/v1/media", self._h_media)
             r.add_get("/v1/pending", self._h_pending)
             r.add_post("/v1/approvals/{aid}", self._h_resolve_approval)
+            r.add_get("/v1/search", self._h_search)
             r.add_get("/v1/sessions", self._h_sessions)
             r.add_get("/v1/sessions/{sid}", self._h_session)
             r.add_get("/v1/sessions/{sid}/messages", self._h_messages)
@@ -1383,6 +1420,45 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         working = sid in await asyncio.to_thread(self._state.active_leases)
         return web.json_response({"sessionId": sid, "status": "working" if working else "idle",
                                   "messages": msgs, "cursor": self._cursor})
+
+    async def _h_search(self, request: "web.Request") -> "web.Response":
+        """Search every session on this PC: word index + trigram substrings (Cyrillic stems work).
+
+        Query: ``q`` (required), ``limit`` (≤100), ``session`` (one session only), ``project`` (slug).
+        Read-only: hits come from the FTS5 indexes the gateway already maintains in state.db.
+        """
+        query = phone_search.normalize_query(request.query.get("q"))
+        if not query:
+            return self._err(400, "VALIDATION_ERROR", "q is required")
+        try:
+            limit = phone_search.parse_limit(request.query.get("limit"))
+        except ValueError:
+            return self._err(400, "VALIDATION_ERROR", "limit must be an integer")
+        session_id = str(request.query.get("session") or "").strip() or None
+        project = str(request.query.get("project") or "").strip() or None
+        # A project is resolved from the session's folder (symlinked spellings, phone chat mappings),
+        # so the filter runs here in Python — ask the DB for a wider page than the phone needs.
+        fetch = min(limit * 5, phone_search.MAX_LIMIT * 5) if project else limit
+        rows = await asyncio.to_thread(self._state.search, query, fetch, session_id)
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            slug = self._project_of({"id": row["session_id"], "chatId": row.get("chat_id"),
+                                     "source": row.get("source"), "_cwd": row.get("cwd"),
+                                     "_root": row.get("root")})
+            if project and slug != project:
+                continue
+            item: dict[str, Any] = {
+                "sessionId": row["session_id"], "messageId": row["message_id"], "role": row["role"],
+                "snippet": row["snippet"], "title": row["title"] or row["session_id"],
+                "source": row["source"], "createdAt": _iso(row["timestamp"]),
+            }
+            found = self._projects.get(slug)
+            if found:
+                item["project"] = {"slug": found["slug"], "name": found["name"]}
+            items.append(item)
+            if len(items) >= limit:
+                break
+        return web.json_response({"items": items, "q": query})
 
     async def _h_chat_session(self, request: "web.Request") -> "web.Response":
         sid = await asyncio.to_thread(self._state.find_phone_session, request.match_info["chat_id"])

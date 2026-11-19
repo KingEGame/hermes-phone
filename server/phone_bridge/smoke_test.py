@@ -159,6 +159,69 @@ async def main() -> int:
             check("home-channel hint is filtered", _is_home_channel_nag("\U0001F4EC No home channel is set for Phone. Type /sethome …")
                   and not _is_home_channel_nag("hello /sethome"))
 
+            # ---- search across every session: word index + trigram substrings ----
+            import uuid as _uuid
+            needle = "шершень" + _uuid.uuid4().hex[:6]      # cannot exist in the live DB
+            fragment = needle[1:5]                          # mid-word: only the trigram index can find it
+            dst.execute("INSERT INTO sessions (id, source, started_at, message_count, cwd) VALUES (?,?,?,0,?)",
+                        ("smoke_search", "cli", time.time(), str(real_dir / "src")))
+            dst.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                        ("smoke_search", "user", f"Проверка поиска: {needle} в тексте", time.time()))
+            dst.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                        ("smoke_search", "assistant", "нашёл", time.time() + 1))
+            dst.execute("INSERT INTO sessions (id, source, started_at, message_count) VALUES (?,?,?,0)",
+                        ("smoke_search_sub", "subagent", time.time()))
+            dst.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                        ("smoke_search_sub", "user", f"внутренняя строка {needle}", time.time()))
+            dst.commit()
+            found = await (await http.get(f"{base}/v1/search", headers=H, params={"q": needle})).json()
+            hits = found["items"]
+            check("search finds the word inserted into the copy", len(hits) == 1
+                  and hits[0]["sessionId"] == "smoke_search", f"{len(hits)} hits")
+            check("search hit carries what the screen renders",
+                  hits and isinstance(hits[0].get("messageId"), int) and hits[0].get("role") == "user"
+                  and hits[0].get("source") == "cli" and hits[0].get("createdAt")
+                  and "<mark>" in (hits[0].get("snippet") or "") and hits[0].get("title"),
+                  str(hits[0] if hits else found)[:120])
+            check("search echoes the query back", found.get("q") == needle)
+            frag = await (await http.get(f"{base}/v1/search", headers=H, params={"q": fragment})).json()
+            check("trigram index matches a mid-word fragment", any(
+                i["messageId"] == hits[0]["messageId"] for i in frag["items"]) if hits else False,
+                f"{len(frag['items'])} hits for {fragment}")
+            check("internal sessions never surface in search",
+                  all(i["sessionId"] != "smoke_search_sub" for i in hits + frag["items"]))
+            check("empty q -> 400",
+                  (await http.get(f"{base}/v1/search?q=", headers=H)).status == 400
+                  and (await http.get(f"{base}/v1/search", headers=H)).status == 400)
+            for _ in range(5):
+                dst.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                            ("smoke_search", "user", f"ещё раз {needle}", time.time()))
+            dst.commit()
+            limited = await (await http.get(f"{base}/v1/search", headers=H,
+                                            params={"q": needle, "limit": "2"})).json()
+            check("limit caps the page", len(limited["items"]) == 2, f"{len(limited['items'])} items")
+            big = await http.get(f"{base}/v1/search", headers=H, params={"q": needle, "limit": "1000"})
+            check("limit is clamped to 100", big.status == 200 and len((await big.json())["items"]) <= 100,
+                  str(big.status))
+            bad_limit = await http.get(f"{base}/v1/search", headers=H,
+                                       params={"q": needle, "limit": "many"})
+            check("garbage limit -> 400", bad_limit.status == 400, str(bad_limit.status))
+            scoped = await (await http.get(f"{base}/v1/search", headers=H,
+                                           params={"q": needle, "session": "smoke_search"})).json()
+            other = await (await http.get(f"{base}/v1/search", headers=H,
+                                          params={"q": needle, "session": "smoke_proj_cwd"})).json()
+            check("session filter scopes the search", scoped["items"] and not other["items"],
+                  f"{len(scoped['items'])}/{len(other['items'])}")
+            in_proj = await (await http.get(f"{base}/v1/search", headers=H,
+                                            params={"q": needle, "project": "demo"})).json()
+            out_proj = await (await http.get(f"{base}/v1/search", headers=H,
+                                             params={"q": needle, "project": "no-such-project"})).json()
+            check("project filter follows the session folder",
+                  in_proj["items"] and in_proj["items"][0].get("project", {}).get("slug") == "demo"
+                  and not out_proj["items"], f"{len(in_proj['items'])}/{len(out_proj['items'])}")
+            need_auth = await http.get(f"{base}/v1/search", params={"q": "мост"})
+            check("search requires a paired device", need_auth.status == 401, str(need_auth.status))
+
             # ---- composer catalogs: slash commands + models (desktop parity) ----
             cmds = await (await http.get(f"{base}/v1/commands", headers=H)).json()
             names = {c["name"]: c for c in cmds["items"]}
