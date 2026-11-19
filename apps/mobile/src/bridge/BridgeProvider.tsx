@@ -97,6 +97,12 @@ interface BridgeApi {
   /** Ask the PC to speak its replies ("answer with voice"); off by default. */
   voiceReplies: boolean;
   setVoiceReplies: (on: boolean) => Promise<void>;
+  /**
+   * Listen for the wake phrase («Привет, Гермес») while the app is open, so a conversation can start
+   * without touching the screen. Off by default — it keeps the microphone busy and costs battery.
+   */
+  wakeWord: boolean;
+  setWakeWord: (on: boolean) => Promise<void>;
   /** Re-probe all known PC addresses and switch to the best reachable one. */
   reresolve: () => Promise<string | null>;
   /** Wait until a phone chat has become a Hermes session (first agent pickup). */
@@ -108,6 +114,7 @@ const PAGE = 50;
 const PROBE_TIMEOUT_MS = 2500;
 const BG_KEY = 'bg_notify';
 const VOICE_KEY = 'voice_replies';
+const WAKE_KEY = 'wake_word';
 
 const blankPairing = (): Pairing => ({
   baseUrl: defaultBaseUrl(),
@@ -140,6 +147,8 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   const resolving = useRef<Promise<string | null> | null>(null);
   const [backgroundNotify, setBgNotify] = useState(true);
   const [voiceReplies, setVoiceRepliesState] = useState(false);
+  // Wake word: off unless the user turned it on in Settings (it holds the mic and drains battery).
+  const [wakeWord, setWakeWordState] = useState(false);
   const mirrorRef = useRef<MirrorState>(emptyMirror);
   const openSessions = useRef(new Set<string>());
   const socketRef = useRef<BridgeSocket | null>(null);
@@ -445,12 +454,18 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void SecureStore.getItemAsync(BG_KEY).then((v) => setBgNotify(v !== '0'));
     void SecureStore.getItemAsync(VOICE_KEY).then((v) => setVoiceRepliesState(v === '1'));
+    void SecureStore.getItemAsync(WAKE_KEY).then((v) => setWakeWordState(v === '1'));
     HermesBackground.setForeground(AppState.currentState === 'active');
   }, []);
 
   const setVoiceReplies = useCallback(async (on: boolean) => {
     await SecureStore.setItemAsync(VOICE_KEY, on ? '1' : '0');
     setVoiceRepliesState(on);
+  }, []);
+
+  const setWakeWord = useCallback(async (on: boolean) => {
+    await SecureStore.setItemAsync(WAKE_KEY, on ? '1' : '0');
+    setWakeWordState(on);
   }, []);
 
   useEffect(() => {
@@ -727,6 +742,8 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     setBackgroundNotify,
     voiceReplies,
     setVoiceReplies,
+    wakeWord,
+    setWakeWord,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

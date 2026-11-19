@@ -16,7 +16,15 @@ export type RootStackParamList = {
   Projects: undefined;
   Project: { slug: string; name?: string };
   /** Existing session (`sessionId`) or a phone chat that may not have a session yet (`chatId`). */
-  Chat: { sessionId?: string; chatId?: string; title?: string; project?: string; dictate?: boolean };
+  Chat: {
+    sessionId?: string;
+    chatId?: string;
+    title?: string;
+    project?: string;
+    dictate?: boolean;
+    /** Fresh stamp from the wake word: open in «Разговор» once per stamp (`Date.now()`). */
+    conversation?: number;
+  };
   /** «Поделиться в Hermes»: text/photo shared from another app → pick a chat or project. */
   Share: { shareId?: string } | undefined;
   Settings: undefined;

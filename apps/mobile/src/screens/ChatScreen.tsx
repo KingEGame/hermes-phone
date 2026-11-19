@@ -29,12 +29,14 @@ import {
   Slash,
   Sparkles,
   Square,
+  Waves,
   Wrench,
   X,
 } from 'lucide-react-native';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { humanSize, MAX_ATTACHMENT_BYTES, pickFiles, pickPhotos, takePhoto, totalBytes } from '../bridge/attachments';
 import { requestRecordingPermission } from '../audio/recording';
+import { holdMic } from '../audio/micLock';
 import { HermesSpeech } from '../../modules/hermes-speech';
 import { draftKey, getDraft, setDraft as rememberDraft } from '../bridge/drafts';
 import type { Attachment, Message, ModelCatalog, SlashCommand } from '../bridge/types';
@@ -49,6 +51,15 @@ import { fileName, toolPath } from '../bridge/artifacts';
 import { buildTranscript, resumeCommand, sessionTitle, sourceLabel, toolsLabel, type ChatItem } from '../bridge/format';
 import { approvalsFor, findSessionByChat, liveFor, outboxFor, voiceFor, type LiveItem, type OutboxItem, type VoiceReply } from '../bridge/mirror';
 import { SEND_MODES, showStop, toggleMode, wrapSend, type SendMode } from '../chat/actions';
+import {
+  VOICE_GRACE_MS,
+  idleConversation,
+  micDelayMs,
+  reduceConversation,
+  type ConversationEvent,
+  type ConversationState,
+} from '../chat/conversation';
+import { ConversationOverlay } from '../components/ConversationOverlay';
 import type { ScreenProps } from '../navigation/types';
 import { formatClock, formatMessageTime } from '../chat/format';
 import { colors, radii, spacing, type, weight } from '../theme';
@@ -201,6 +212,20 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   const [sendMode, setSendMode] = useState<SendMode>('queue');
   const [listening, setListening] = useState(false);
   const speechBase = useRef('');
+  // ── «Разговор»: hands-free dialogue. The reducer in src/chat/conversation.ts owns the phases; the
+  // effects below only carry them out (open the mic, play the note, wait out the VAD pause).
+  const [conv, setConv] = useState<ConversationState>(idleConversation);
+  const convRef = useRef(conv);
+  convRef.current = conv;
+  /** Recognizer errors that also end in `onEnd` — the conversation effect decides, not `onError`. */
+  const transient = useRef<string | null>(null);
+  /** Set once the dialogue machinery exists below: a finalised utterance becomes a turn, not draft text. */
+  const conversationSays = useRef<(text: string) => void>(() => undefined);
+  /** The finalised result of the current listening turn was consumed — `onEnd` must not restart it. */
+  const convHeard = useRef(false);
+  /** When the current listening turn's recognizer started (guards the no-speech restart loop). */
+  const micStartedAt = useRef(0);
+
   useEffect(() => {
     if (!HermesSpeech.available) return;
     const put = (text: string) => {
@@ -208,21 +233,59 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
       const sep = base && !/\s$/.test(base) ? ' ' : '';
       applyDraftRef.current(`${base}${sep}${text}`);
     };
+    const says = (text: string) => conversationSays.current(text);
     const offs = [
-      HermesSpeech.on('onPartial', (b) => put(String(b.text ?? ''))),
+      HermesSpeech.on('onPartial', (b) => {
+        const text = String(b.text ?? '');
+        // While the screen is talking, partials only feed the composer; the user's turn is the final.
+        if (convRef.current.phase !== 'idle') return;
+        put(text);
+      }),
       HermesSpeech.on('onResult', (b) => {
         const text = String(b.text ?? '').trim();
-        if (text) put(text);
         setListening(false);
+        if (convRef.current.phase === 'listening') {
+          convHeard.current = true; // this turn was consumed; `onEnd` must not reopen the mic
+          if (text) says(text); // the utterance is on its way to the PC → «думаю»
+        } else if (text) put(text);
       }),
       HermesSpeech.on('onError', (b) => {
         const msg = String(b.message ?? '');
         setListening(false);
-        if (msg === 'permission') setAttachError('Microphone permission is needed for dictation.');
-        else if (msg === 'unavailable') setAttachError('This phone has no speech recognition service installed.');
-        else if (msg !== 'no-match' && msg !== 'no-speech') setAttachError(`Dictation stopped (${msg}).`);
+        if (convRef.current.phase === 'idle') {
+          if (msg === 'permission') setAttachError('Microphone permission is needed for dictation.');
+          else if (msg === 'unavailable') setAttachError('This phone has no speech recognition service installed.');
+          else if (msg !== 'no-match' && msg !== 'no-speech' && msg !== 'client') setAttachError(`Dictation stopped (${msg}).`);
+          return;
+        }
+        // In a dialogue only the errors that keep the mic alive matter here; the rest arrive with `onEnd`.
+        if (msg === 'no-speech' || msg === 'no-match') transient.current = msg;
+        else if (msg === 'permission') setConv((c) => reduceConversation(c, { type: 'micFailed', reason: 'Нужен доступ к микрофону.' }));
+        else if (msg !== 'client') setConv((c) => reduceConversation(c, { type: 'micFailed', reason: `Микрофон: ${msg}` }));
       }),
-      HermesSpeech.on('onEnd', () => setListening(false)),
+      HermesSpeech.on('onEnd', () => {
+        setListening(false);
+        const why = transient.current;
+        transient.current = null;
+        if (convRef.current.phase !== 'listening') return;
+        // The utterance went to the PC: the machine has already left «слушаю».
+        if (convHeard.current) {
+          convHeard.current = false;
+          return;
+        }
+        if (why) {
+          setConv((c) => reduceConversation(c, { type: 'ignored', reason: 'Не расслышал — повторите' }));
+        }
+        // Silence ended this utterance, not the dialogue: reopen the mic after a beat. The age check
+        // keeps an engine that fails instantly from spinning the recognizer in a hot loop.
+        if (Date.now() - micStartedAt.current > 500) {
+          setTimeout(() => {
+            if (convRef.current.phase !== 'listening') return;
+            micStartedAt.current = Date.now();
+            HermesSpeech.start();
+          }, 350);
+        }
+      }),
     ];
     return () => offs.forEach((off) => off?.());
   }, []);
@@ -244,6 +307,180 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
 
   // Stop dictation when leaving the screen.
   useEffect(() => () => HermesSpeech.cancel(), []);
+
+  // ── «Разговор»: a dialogue, not a screen ────────────────────────────────────────────────────
+  // The reducer owns the phases; these effects only carry them out. Nothing here draws anything —
+  // the overlay renders `conv` and the exit button.
+  const convPlayer = useAudioPlayer(null);
+  const convStatus = useAudioPlayerStatus(convPlayer);
+  /** Highest message id when the turn was spoken: anything newer from Hermes is its reply. */
+  const replyBase = useRef(0);
+  /** The last spoken note already accounted for (a frame can repeat for the same turn). */
+  const voiceBase = useRef<string | null>(null);
+  const [convVoice, setConvVoice] = useState<VoiceReply | null>(null);
+
+  const dispatchConv = useCallback((ev: ConversationEvent) => {
+    setConv((prev) => reduceConversation(prev, ev));
+  }, []);
+
+  /** One finalised utterance becomes a turn: a new turn always starts from a clean baseline. */
+  const speakToHermes = useCallback(
+    (text: string) => {
+      const said = text.trim();
+      if (!said || (!sessionId && !chatId)) return;
+      replyBase.current = messages?.length ? messages[messages.length - 1]!.id : 0;
+      voiceBase.current = voice.length ? voice[voice.length - 1]!.liveId : null;
+      setConvVoice(null);
+      setConv((c) => reduceConversation(c, { type: 'heard', text: said }));
+      void bridge
+        .send(sessionId ? { sessionId } : { chatId: chatId! }, said)
+        .then(() => {
+          // A phone chat becomes a session on its first message; its replies arrive on that session.
+          if (!sessionId && chatId) {
+            void bridge
+              .resolveChat(chatId)
+              .then((s) => s && setSessionId(s.id))
+              .catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+    },
+    [bridge, chatId, messages, sessionId, voice],
+  );
+  conversationSays.current = speakToHermes;
+
+  const startConversation = useCallback(() => {
+    if (!canSend) return;
+    replyBase.current = messages?.length ? messages[messages.length - 1]!.id : 0;
+    voiceBase.current = voice.length ? voice[voice.length - 1]!.liveId : null;
+    setConvVoice(null);
+    setAttachError(null);
+    // A dialogue with a muted PC is a phone call with one side missing: turn the same switch Settings
+    // shows on once, so every turn from here comes back spoken.
+    if (!bridge.voiceReplies) void bridge.setVoiceReplies(true);
+    setConv((c) => reduceConversation(c, { type: 'enter', chatId, sessionId: sessionId ?? null }));
+  }, [bridge, canSend, chatId, messages, sessionId, voice]);
+
+  const exitConversation = useCallback(() => {
+    HermesSpeech.cancel();
+    try {
+      convPlayer.pause();
+    } catch {
+      // the player may never have loaded anything
+    }
+    setConvVoice(null);
+    setConv((c) => reduceConversation(c, { type: 'exit' }));
+  }, [convPlayer]);
+
+  // The persisted reply: its text has to be on screen before anything is spoken.
+  useEffect(() => {
+    if (conv.phase !== 'thinking') return;
+    if ((messages ?? []).some((m) => m.role === 'assistant' && m.id > replyBase.current)) {
+      dispatchConv({ type: 'reply', chatId, sessionId: sessionId ?? null });
+    }
+  }, [conv.phase, messages, chatId, sessionId, dispatchConv]);
+
+  // The PC's spoken note for this turn.
+  useEffect(() => {
+    if (conv.phase !== 'thinking' && conv.phase !== 'speaking') return;
+    const newest = voice[voice.length - 1];
+    if (!newest || newest.liveId === voiceBase.current) return;
+    voiceBase.current = newest.liveId;
+    setConvVoice(newest);
+    dispatchConv({ type: 'voice', chatId, sessionId: sessionId ?? null });
+  }, [conv.phase, voice, chatId, sessionId, dispatchConv]);
+
+  // A reply that never gets a voice (TTS off on the PC, a model that cannot speak) must not freeze
+  // the dialogue: after the grace window the floor returns to the user.
+  useEffect(() => {
+    if (conv.phase !== 'thinking' || !conv.reply) return;
+    const t = setTimeout(() => dispatchConv({ type: 'silent' }), VOICE_GRACE_MS);
+    return () => clearTimeout(t);
+  }, [conv.phase, conv.reply, conv.at, dispatchConv]);
+
+  // «Говорю»: play this turn's note through the same authenticated media URL the row player uses.
+  useEffect(() => {
+    if (conv.phase !== 'speaking' || !convVoice) return;
+    try {
+      convPlayer.replace(bridge.client.mediaSource(convVoice.path));
+      convPlayer.play();
+    } catch {
+      dispatchConv({ type: 'voiceFailed', reason: 'Озвучка не проигралась' });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conv.phase, convVoice?.liveId]);
+
+  // End of the note → back to listening; the reducer's `resumeAt` holds the 1.5 s VAD pause.
+  useEffect(() => {
+    if (conv.phase !== 'speaking') return;
+    if (convStatus.error) {
+      dispatchConv({ type: 'voiceFailed', reason: 'Озвучка не проигралась' });
+      return;
+    }
+    const done =
+      convStatus.didJustFinish || (convStatus.duration > 0 && convStatus.currentTime >= convStatus.duration - 0.08);
+    if (done) dispatchConv({ type: 'played' });
+  }, [
+    conv.phase,
+    convStatus.didJustFinish,
+    convStatus.currentTime,
+    convStatus.duration,
+    convStatus.error,
+    dispatchConv,
+  ]);
+
+  // «Слушаю»: open the mic (after the VAD pause) and close it the moment the turn moves on.
+  useEffect(() => {
+    if (conv.phase !== 'listening') {
+      if (conv.phase !== 'idle') HermesSpeech.cancel();
+      return;
+    }
+    if (!HermesSpeech.available) {
+      dispatchConv({ type: 'micFailed', reason: 'На этом телефоне нет распознавания речи' });
+      return;
+    }
+    let cancelled = false;
+    const open = async () => {
+      const allowed = await requestRecordingPermission();
+      if (cancelled) return;
+      if (!allowed) {
+        dispatchConv({ type: 'micFailed', reason: 'Нужен доступ к микрофону.' });
+        return;
+      }
+      convHeard.current = false;
+      micStartedAt.current = Date.now();
+      if (!HermesSpeech.start()) dispatchConv({ type: 'micFailed', reason: 'Микрофон не включился' });
+    };
+    const t = setTimeout(() => void open(), micDelayMs(conv));
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+      // Leaving «слушаю»: the recogniser must not hold the mic while Hermes thinks or speaks.
+      HermesSpeech.cancel();
+    };
+  }, [conv.phase, conv.resumeAt, dispatchConv]);
+
+  // The mic has one owner at a time: a running dialogue or dictation makes the wake word stand down.
+  const dialogueOn = conv.phase !== 'idle';
+  useEffect(() => {
+    if (!dialogueOn) return;
+    return holdMic();
+  }, [dialogueOn]);
+  useEffect(() => {
+    if (!listening) return;
+    return holdMic();
+  }, [listening]);
+
+  // A wake word (root hook) opens the chat with a fresh `conversation` stamp; each stamp runs once.
+  const wakeStarted = useRef<number | null>(null);
+  const startConversationRef = useRef(startConversation);
+  startConversationRef.current = startConversation;
+  useEffect(() => {
+    const at = route.params.conversation;
+    if (!at || wakeStarted.current === at) return;
+    wakeStarted.current = at;
+    startConversationRef.current();
+  }, [route.params.conversation]);
 
   /**
    * Home's «Диктовка» opens a fresh chat with the mic already running. The start is deferred one
@@ -305,6 +542,13 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
         ) : null,
     });
   }, [navigation, session, route.params.title, route.params.project, currentModel, canSend]);
+
+  // The dialogue is the screen: while it runs the chat header goes away, leaving the ring and the
+  // one button — nothing to aim at, nothing to scroll.
+  useLayoutEffect(() => {
+    navigation.setOptions({ headerShown: conv.phase === 'idle' });
+    return () => navigation.setOptions({ headerShown: true });
+  }, [navigation, conv.phase]);
 
   const rows: Row[] = useMemo(() => {
     const base: Row[] = buildTranscript(messages ?? []);
@@ -480,6 +724,12 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
             onPick={(next, command) => onPalettePick(next, command)}
           />
         ) : null}
+        {canSend && HermesSpeech.available && conv.phase === 'idle' ? (
+          <Pressable style={styles.convStart} onPress={startConversation} testID="chat-conversation">
+            <Waves size={16} color={colors.accent} />
+            <Text style={styles.convStartText}>Разговор · говорите, отвечу голосом</Text>
+          </Pressable>
+        ) : null}
         {canSend ? (
           <View style={styles.composer}>
             <Pressable
@@ -555,6 +805,7 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
         onPicked={applyModel}
       />
       <ArtifactSheet path={artifactPath} client={bridge.client} onClose={() => setArtifactPath(null)} />
+      {conv.phase !== 'idle' ? <ConversationOverlay state={conv} onExit={exitConversation} /> : null}
     </SafeAreaView>
   );
 }
@@ -1073,6 +1324,21 @@ const styles = StyleSheet.create({
   },
   mic: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
   micLive: { backgroundColor: colors.danger, borderRadius: 22, width: 40, height: 44, alignItems: 'center' },
+  // «Разговор» entry: a quiet pill above the composer — one tap and the screen stops mattering.
+  convStart: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    marginHorizontal: spacing.sm,
+    marginBottom: spacing.xs,
+    minHeight: 40,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+    backgroundColor: colors.accentSoft,
+  },
+  convStartText: { fontSize: type.meta, color: colors.accent, fontWeight: weight.semibold },
   send: {
     width: 44,
     height: 44,

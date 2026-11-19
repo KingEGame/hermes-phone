@@ -3,6 +3,7 @@ import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInpu
 import { SecurityCard } from '../components/SecurityCard';
 import { HubSwitcher, hubName } from '../components/HubSwitcher';
 import { appVersion, useBridge } from '../bridge/BridgeProvider';
+import { HermesSpeech } from '../../modules/hermes-speech';
 import type { HubRecord } from '../bridge/pairing';
 import type { ScreenProps } from '../navigation/types';
 import { colors, radii, spacing, type, weight } from '../theme';
@@ -183,6 +184,30 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
           {bridge.voiceReplies
             ? 'The PC speaks each reply with its own text-to-speech; the chat shows a ▶ player next to the text. Off is the default — the switch rides every message you send.'
             : 'Off. Turn it on and Hermes answers with the PC\'s own text-to-speech: a ▶ player appears in the chat next to the written reply.'}
+        </Text>
+        <View style={[styles.row, { marginTop: spacing.xs }]}>
+          <Text style={[styles.rowLabel, { flex: 1, color: colors.text }]}>Wake word — «Привет, Гермес»</Text>
+          <Switch
+            value={bridge.wakeWord}
+            onValueChange={(v) => void bridge.setWakeWord(v)}
+            disabled={!HermesSpeech.available}
+            testID="wake-word"
+          />
+        </View>
+        <Text style={styles.note} testID="wake-word-note">
+          {!HermesSpeech.available
+            ? 'This build has no speech recognition on the phone, so the wake word is unavailable.'
+            : bridge.wakeWord
+              ? `On, while the app is open: the phone listens for the phrase and opens the last chat in «Разговор» without a tap. ${
+                  HermesSpeech.onDeviceAvailable()
+                    ? 'Recognition runs on this phone (the engine\'s own offline mode) and the phrase is matched here — it is not sent anywhere.'
+                    : 'This phone has no offline engine, so its speech service may recognise the phrase in the cloud.'
+                } The microphone stays in use, Android shows its indicator in the status bar the whole time, and that listening costs battery. Turn it off when the phone is in a pocket.`
+              : 'Off. Turn it on to start a dialogue by saying the phrase instead of tapping — the phone keeps the microphone for as long as the app is open (the OS shows a mic indicator in the status bar) and that costs battery.'}
+        </Text>
+        <Text style={styles.note}>
+          «Разговор» in a chat speaks each reply and reopens the mic by itself — the chat pill above the composer
+          starts it. The wake word turns voice replies on with it.
         </Text>
       </View>
 

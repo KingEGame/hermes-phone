@@ -23,6 +23,7 @@ import { TaskDetailScreen } from './src/screens/TaskDetailScreen';
 import { TasksScreen } from './src/screens/TasksScreen';
 import { useShareIntake } from './src/share/useShareIntake';
 import { useQuickIntake } from './src/navigation/useQuickIntake';
+import { useWakeWord } from './src/navigation/useWakeWord';
 import { colors } from './src/theme';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -66,6 +67,8 @@ function Root() {
   useShareIntake(navigationRef, bridge.ready);
   // Launcher shortcuts (`hermes-phone://quick/…`) land on Home, which runs them.
   useQuickIntake(navigationRef, bridge.ready);
+  // «Привет, Гермес» (off by default): a spoken wake opens the newest chat in «Разговор».
+  useWakeWord(navigationRef, { enabled: bridge.wakeWord, mirror: bridge.mirror, ready: bridge.ready });
   if (!bridge.ready) {
     return (
       <View style={styles.boot}>

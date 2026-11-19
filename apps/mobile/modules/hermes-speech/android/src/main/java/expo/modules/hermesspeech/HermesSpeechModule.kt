@@ -3,6 +3,7 @@ package expo.modules.hermesspeech
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -100,6 +101,50 @@ class HermesSpeechModule : Module() {
     return r
   }
 
+  /**
+   * Start one utterance. `offline` asks the engine to recognise on the phone itself — used by the
+   * wake word, where the phrase must not leave the device. It is a preference: the service the user
+   * installed decides, which is why the Settings warning says where recognition happens.
+   */
+  private fun begin(language: String?, offline: Boolean): Boolean {
+    if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+      emit("onError", mapOf("code" to -1, "message" to "unavailable"))
+      return false
+    }
+    if (!hasAudioPermission()) {
+      emit("onError", mapOf("code" to -2, "message" to "permission"))
+      return false
+    }
+    val tag = (language ?: "").ifBlank { Locale.getDefault().toLanguageTag() }
+    main.post {
+      destroyRecognizer()
+      val r = try {
+        build()
+      } catch (e: Throwable) {
+        emit("onError", mapOf("code" to -3, "message" to (e.message ?: "unavailable")))
+        return@post
+      }
+      recognizer = r
+      val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
+        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, offline)
+      }
+      try {
+        r.startListening(intent)
+      } catch (e: Throwable) {
+        emit("onError", mapOf("code" to -4, "message" to (e.message ?: "client")))
+        destroyRecognizer()
+        emit("onEnd", emptyMap())
+      }
+    }
+    return true
+  }
+
   override fun definition() = ModuleDefinition {
     Name("HermesSpeech")
 
@@ -113,42 +158,17 @@ class HermesSpeechModule : Module() {
       hasAudioPermission()
     }
 
-    Function("start") { language: String? ->
-      if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-        emit("onError", mapOf("code" to -1, "message" to "unavailable"))
-        return@Function false
-      }
-      if (!hasAudioPermission()) {
-        emit("onError", mapOf("code" to -2, "message" to "permission"))
-        return@Function false
-      }
-      val tag = (language ?: "").ifBlank { Locale.getDefault().toLanguageTag() }
-      main.post {
-        destroyRecognizer()
-        val r = try {
-          build()
-        } catch (e: Throwable) {
-          emit("onError", mapOf("code" to -3, "message" to (e.message ?: "unavailable")))
-          return@post
-        }
-        recognizer = r
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-          putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-          putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-          putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-          putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-          putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
-          putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
-        }
-        try {
-          r.startListening(intent)
-        } catch (e: Throwable) {
-          emit("onError", mapOf("code" to -4, "message" to (e.message ?: "client")))
-          destroyRecognizer()
-          emit("onEnd", emptyMap())
-        }
-      }
-      true
+    Function("start") { language: String? -> begin(language, offline = false) }
+
+    /**
+     * Wake word: the same recognizer with `EXTRA_PREFER_OFFLINE`, so the short phrase is recognised
+     * on the phone. The engine in use decides; the Settings warning states that plainly.
+     */
+    Function("startLocal") { language: String? -> begin(language, offline = true) }
+
+    /** Android 12+ ships on-device recognition; older phones may still route through the network. */
+    Function("isOnDeviceAvailable") {
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
     }
 
     /** Stop accepting audio and deliver the last partial as a final result ("done speaking"). */
