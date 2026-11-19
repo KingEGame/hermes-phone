@@ -1,12 +1,13 @@
-import React, { useLayoutEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ChevronDown, FolderOpen, Plus, Search as SearchIcon, Settings, Smartphone } from 'lucide-react-native';
+import { ChevronDown, Clock, FolderOpen, HelpCircle, Plus, Search as SearchIcon, Settings, Smartphone } from 'lucide-react-native';
 import { useBridge, type Connection } from '../bridge/BridgeProvider';
 import { oneLine, relativeTime, sessionTitle, sourceLabel } from '../bridge/format';
 import type { Session } from '../bridge/types';
 import type { ScreenProps } from '../navigation/types';
 import { HubSwitcher } from '../components/HubSwitcher';
+import { nextExpiry, sessionBadge, SESSION_BADGE_LABEL } from '../chat/status';
 import { colors, radii, spacing, type, weight } from '../theme';
 
 type Filter = 'all' | 'phone' | 'working';
@@ -190,7 +191,7 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
 }
 
 export function SessionRow({ s, onPress, hideProject }: { s: Session; onPress: () => void; hideProject?: boolean }) {
-  const working = s.status === 'working';
+  const badge = useSessionBadge(s);
   return (
     <Pressable onPress={onPress} style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surfaceMuted }]}>
       <View style={styles.rowTop}>
@@ -210,10 +211,20 @@ export function SessionRow({ s, onPress, hideProject }: { s: Session; onPress: (
             </Text>
           </View>
         ) : null}
-        {working ? (
-          <View style={styles.workingWrap}>
+        {badge === 'waiting' ? (
+          <View style={[styles.state, styles.wait]} testID={`badge-waiting-${s.id}`}>
+            <HelpCircle size={13} color={colors.warnText} />
+            <Text style={[styles.stateText, styles.waitText]}>{SESSION_BADGE_LABEL.waiting}</Text>
+          </View>
+        ) : badge === 'expired' ? (
+          <View style={[styles.state, styles.expired]} testID={`badge-expired-${s.id}`}>
+            <Clock size={13} color={colors.muted} />
+            <Text style={[styles.stateText, styles.expiredText]}>{SESSION_BADGE_LABEL.expired}</Text>
+          </View>
+        ) : badge === 'working' ? (
+          <View style={styles.workingWrap} testID={`badge-working-${s.id}`}>
             <ActivityIndicator size="small" color={colors.accent} />
-            <Text style={styles.working}>Working</Text>
+            <Text style={styles.working}>{SESSION_BADGE_LABEL.working}</Text>
           </View>
         ) : (
           <Text style={styles.preview} numberOfLines={1}>
@@ -224,6 +235,23 @@ export function SessionRow({ s, onPress, hideProject }: { s: Session; onPress: (
       </View>
     </Pressable>
   );
+}
+
+/**
+ * The row's badge, re-evaluated when the card's deadline passes: without this the row would keep
+ * saying "ждёт ответа" until the next socket frame arrived.
+ */
+function useSessionBadge(s: Session) {
+  const bridge = useBridge();
+  const [now, setNow] = useState(() => Date.now());
+  const deadline = nextExpiry(bridge.mirror, s, now);
+  useEffect(() => {
+    if (!deadline) return;
+    const ms = Math.min(Math.max(0, deadline * 1000 - Date.now()) + 250, 60_000);
+    const t = setTimeout(() => setNow(Date.now()), ms);
+    return () => clearTimeout(t);
+  }, [deadline, now]);
+  return useMemo(() => sessionBadge(bridge.mirror, s, now), [bridge.mirror, s, now]);
 }
 
 const styles = StyleSheet.create({
@@ -260,6 +288,13 @@ const styles = StyleSheet.create({
   preview: { flex: 1, fontSize: type.meta, color: colors.muted },
   workingWrap: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   working: { fontSize: type.meta, color: colors.accent, fontWeight: weight.semibold },
+  /** "Кого-то ждут" — the one row state that asks the user to act, so it gets a soft warning fill. */
+  state: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 2, borderRadius: radii.pill },
+  stateText: { fontSize: 12, fontWeight: weight.semibold },
+  wait: { backgroundColor: colors.warnSoft },
+  waitText: { color: colors.warnText },
+  expired: { backgroundColor: colors.surfaceMuted },
+  expiredText: { color: colors.muted },
   sep: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
   empty: { padding: spacing.xl, alignItems: 'center' },
   emptyText: { color: colors.muted, fontSize: type.body },

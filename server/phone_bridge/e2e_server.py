@@ -149,6 +149,17 @@ async def main() -> None:
         c.execute("INSERT OR REPLACE INTO session_turn_leases VALUES (?, 'pid=0:turn=e2e:platform=phone', ?, ?)",
                   (sid, now, now + 60))
         c.commit()
+        # "[e2e-card] …" — a turn that blocks on a REAL clarify card: the gateway's own clarify_gateway
+        # registers the question, the phone gets the usual approval.request, and the turn only goes on
+        # after POST /v1/approvals/{id}. Used by scripts/live-status.ts; plain text never hits this.
+        if text.startswith("[e2e-card]"):
+            from tools import clarify_gateway
+            cid = f"e2e-clarify-{int(now * 1000)}"
+            sk = runner._session_key_for_source(event.source)
+            clarify_gateway.register(cid, sk, "Снять карточку?", ["Yes", "No"])
+            await ad.send_clarify(event.source.chat_id, "Снять карточку?", ["Yes", "No"], cid, session_key=sk)
+            answer = await asyncio.to_thread(clarify_gateway.wait_for_response, cid, 60.0) or "timeout"
+            text = f"{text} → ответ: {answer}"
         await asyncio.sleep(1.2)
         calls = json.dumps([{"id": "t1", "function": {"name": "terminal", "arguments": "{}"}}])
         c.execute("INSERT INTO messages(session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)",

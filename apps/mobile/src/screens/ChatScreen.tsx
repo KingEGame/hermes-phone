@@ -110,6 +110,12 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   const live = liveFor(mirror, chatId, sessionId);
   const voice = voiceFor(mirror, chatId, sessionId);
 
+  // Opening a chat re-reads the PC's unanswered cards so the card is there on arrival — no "refresh"
+  // tap. The socket keeps it live afterwards; this covers frames missed while the phone was away.
+  useEffect(() => {
+    if (chatId || sessionId) void bridge.refreshApprovals();
+  }, [bridge, chatId, sessionId]);
+
   // Restore / switch the stored draft when the chat (or its resolved session) changes.
   useEffect(() => {
     const key = draftKey(chatId, sessionId);
