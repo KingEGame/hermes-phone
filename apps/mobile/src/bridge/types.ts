@@ -212,6 +212,31 @@ export interface SearchResponse {
 }
 
 /**
+ * One note the PC's long-term memory (the brain vault) holds about the query. `snippet` is the
+ * matching line with every occurrence wrapped in `<mark>…</mark>` — render it through the span
+ * helper, never as HTML. `date` is the note's own day (`YYYY-MM-DD`), not a timestamp.
+ */
+export interface MemoryHit {
+  /** Vault note id (`user-…`, `hermes-<session>`) — shown as the citation. */
+  id: string;
+  /** `user` for facts about the owner, `project` for a project's session note. */
+  scope: string;
+  project?: ProjectRef | null;
+  date: string | null;
+  title: string;
+  snippet: string;
+  pinned: boolean;
+}
+
+export interface MemoryResponse {
+  items: MemoryHit[];
+  /** The query the PC actually ran (trimmed, whitespace-collapsed, capped at 200 chars). */
+  q: string;
+  /** False when this PC has no memory vault at all — no notes yet, not "nothing matches". */
+  available: boolean;
+}
+
+/**
  * One scheduled job on the PC (`GET /v1/cron`) — the gateway scheduler's own row, trimmed to what
  * the automation screen shows. Prompts, delivery targets and origin chat ids stay on the PC.
  */

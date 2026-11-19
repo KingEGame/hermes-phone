@@ -11,6 +11,7 @@ import { ChatScreen } from './src/screens/ChatScreen';
 import { CronScreen } from './src/screens/CronScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { MateScreen } from './src/screens/MateScreen';
+import { MemoryScreen } from './src/screens/MemoryScreen';
 import { PairScreen } from './src/screens/PairScreen';
 import { ProjectScreen } from './src/screens/ProjectScreen';
 import { ProjectsScreen } from './src/screens/ProjectsScreen';
@@ -29,7 +30,9 @@ import { colors } from './src/theme';
 const Stack = createNativeStackNavigator<RootStackParamList>();
 const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
-/** `hermes-phone://pair?hubUrl=…&code=…`, `hermes-phone://session/<id>`, `hermes-phone://sessions`, `hermes-phone://projects`, `hermes-phone://project/<slug>`. */
+/**
+ * `hermes-phone://pair?hubUrl=…&code=…`, `hermes-phone://session/<id>`, `hermes-phone://sessions`, `hermes-phone://projects`, `hermes-phone://project/<slug>`, `hermes-phone://memory`.
+ */
 const linking: LinkingOptions<RootStackParamList> = {
   prefixes: ['hermes-phone://'],
   config: {
@@ -38,6 +41,7 @@ const linking: LinkingOptions<RootStackParamList> = {
       Home: 'home',
       Sessions: 'sessions',
       Search: 'search',
+      Memory: 'memory',
       Projects: 'projects',
       Project: 'project/:slug',
       Chat: 'session/:sessionId',
@@ -93,6 +97,7 @@ function Root() {
           <Stack.Screen name="Home" component={HomeScreen} options={{ headerShown: false }} />
           <Stack.Screen name="Sessions" component={SessionsScreen} options={{ title: 'Все чаты' }} />
           <Stack.Screen name="Search" component={SearchScreen} options={{ title: 'Search' }} />
+          <Stack.Screen name="Memory" component={MemoryScreen} options={{ title: 'Память' }} />
           <Stack.Screen name="Projects" component={ProjectsScreen} options={{ title: 'Projects' }} />
           <Stack.Screen name="Project" component={ProjectScreen} options={{ title: 'Project' }} />
           <Stack.Screen name="Chat" component={ChatScreen} options={{ title: 'Chat' }} />

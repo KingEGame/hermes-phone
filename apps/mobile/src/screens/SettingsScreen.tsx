@@ -151,6 +151,17 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
         </Text>
       </View>
 
+      <Text style={styles.section}>Memory</Text>
+      <View style={styles.card}>
+        <Pressable style={styles.button} onPress={() => navigation.navigate('Memory')} testID="open-memory">
+          <Text style={styles.buttonText}>What Hermes knows</Text>
+        </Pressable>
+        <Text style={styles.note}>
+          Search what Hermes kept from earlier sessions on the PC: facts about you and one note per project
+          session, with the day and project each came from. Read-only — nothing here can change your memory.
+        </Text>
+      </View>
+
       <Text style={styles.section}>Tasks</Text>
       <View style={styles.card}>
         <Pressable style={styles.button} onPress={() => navigation.navigate('Tasks')} testID="open-tasks">

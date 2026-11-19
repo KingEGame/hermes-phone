@@ -61,6 +61,7 @@ try:
     from . import catalog as command_catalog
     from . import cronjobs as phone_cronjobs
     from . import display as message_display
+    from . import memory as phone_memory
     from . import search as phone_search
 except ImportError:  # loaded as a top-level module (tests)
     import approvals as phone_approvals  # type: ignore[no-redef]
@@ -69,6 +70,7 @@ except ImportError:  # loaded as a top-level module (tests)
     import catalog as command_catalog  # type: ignore[no-redef]
     import cronjobs as phone_cronjobs  # type: ignore[no-redef]
     import display as message_display  # type: ignore[no-redef]
+    import memory as phone_memory  # type: ignore[no-redef]
     import search as phone_search  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
@@ -695,6 +697,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         self._notify = _truthy(extra.get("notify", True))
         self._notify_id: Optional[str] = None
         self._projects = ProjectIndex()
+        # Long-term memory (brain vault): read-only notes, searched for the «Память» screen.
+        self._memory_root = Path(extra["memory_root"]) if extra.get("memory_root") else phone_memory.default_root()
         # Decisions the phone can answer with a tap (exec approval / slash confirm / clarify).
         self._approvals = phone_approvals.ApprovalQueue()
         self._chat_projects = ChatProjects(Path(extra.get("projects_path") or self._bridge_home / "projects.json"))
@@ -736,6 +740,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_get("/v1/pending", self._h_pending)
             r.add_post("/v1/approvals/{aid}", self._h_resolve_approval)
             r.add_get("/v1/search", self._h_search)
+            # Long-term memory (brain vault): read-only search for the «Память» screen.
+            r.add_get("/v1/memory/search", self._h_memory_search)
             r.add_get("/v1/cron", self._h_cron)
             r.add_post("/v1/cron/{jid}/{action}", self._h_cron_action)
             r.add_get("/v1/kanban", self._h_kanban)
@@ -1640,6 +1646,37 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             if len(items) >= limit:
                 break
         return web.json_response({"items": items, "q": query})
+
+    async def _h_memory_search(self, request: "web.Request") -> "web.Response":
+        """What Hermes knows about X: read-only search over the brain vault's notes.
+
+        Query: ``q`` (required), ``limit`` (≤50), ``project`` (brain project slug). The vault is
+        the same store the agent's own ``brain recall`` reads; this route only reads files (no
+        embeddings, no ``usage.jsonl`` write, no query or note text in the logs), so a search from
+        the phone never ages or changes the owner's memory. ``available: false`` means this PC has
+        no vault at all — a different fact from an empty result.
+        """
+        query = phone_memory.normalize_query(request.query.get("q"))
+        if not query:
+            return self._err(400, "VALIDATION_ERROR", "q is required")
+        try:
+            limit = phone_memory.parse_limit(request.query.get("limit"))
+        except ValueError:
+            return self._err(400, "VALIDATION_ERROR", "limit must be an integer")
+        project = str(request.query.get("project") or "").strip() or None
+        found = await asyncio.to_thread(phone_memory.search, self._memory_root, query, limit, project)
+        items: list[dict[str, Any]] = []
+        for row in found.get("items") or []:
+            slug = row.get("project")
+            ref: Optional[dict[str, Any]] = None
+            if slug:
+                known = self._projects.get(slug)
+                ref = {"slug": slug, "name": (known or {}).get("name") or phone_memory.display_name(slug)}
+            items.append({
+                "id": row["id"], "scope": row["scope"], "project": ref, "date": row.get("date"),
+                "title": row["title"], "snippet": row["snippet"], "pinned": bool(row.get("pinned")),
+            })
+        return web.json_response({"items": items, "q": query, "available": bool(found.get("available"))})
 
     async def _h_cron(self, request: "web.Request") -> "web.Response":
         """Scheduled jobs on this PC (``GET /v1/cron``), read-only.

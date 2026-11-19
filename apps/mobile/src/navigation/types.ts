@@ -13,6 +13,8 @@ export type RootStackParamList = {
   Sessions: undefined;
   /** Search across every session on the PC (`GET /v1/search`). */
   Search: undefined;
+  /** «Память»: what Hermes already knows about X — read-only search over the brain vault. */
+  Memory: undefined;
   Projects: undefined;
   Project: { slug: string; name?: string };
   /** Existing session (`sessionId`) or a phone chat that may not have a session yet (`chatId`). */

@@ -10,6 +10,7 @@ import type {
   KanbanPage,
   KanbanTaskDetail,
   Health,
+  MemoryResponse,
   ModelCatalog,
   Project,
   ProjectRef,
@@ -204,6 +205,20 @@ export class BridgeClient {
     if (opts.session) qs.set('session', opts.session);
     if (opts.project) qs.set('project', opts.project);
     return this.request('GET', `/v1/search?${qs.toString()}`);
+  }
+
+  /**
+   * What Hermes knows about X (`GET /v1/memory/search`): a read-only keyword search over the notes
+   * of the PC's own brain vault — the same store the agent recalls from. Notes come back as cards
+   * with their date and project, each carrying a `<mark>`-wrapped snippet. `available: false` means
+   * this PC has no memory set up at all.
+   */
+  memory(q: string, opts: { limit?: number; project?: string } = {}): Promise<MemoryResponse> {
+    const qs = new URLSearchParams();
+    qs.set('q', q);
+    if (opts.limit) qs.set('limit', String(opts.limit));
+    if (opts.project) qs.set('project', opts.project);
+    return this.request('GET', `/v1/memory/search?${qs.toString()}`);
   }
 
   /** Disconnect this phone on the PC side too (token stops working). */

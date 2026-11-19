@@ -57,9 +57,28 @@ async def main() -> int:
     src.backup(dst); src.close()
     dst.execute("PRAGMA journal_mode=WAL"); dst.commit()
 
+    # Memory (brain vault) fixture: a throwaway vault with the owner's note layout — a user fact, a
+    # project session note and an archived note that must never come back. Nothing here is real data.
+    mem = tmp / "memory_vault"
+    (mem / "user").mkdir(parents=True)
+    (mem / "projects" / "demo" / "sessions").mkdir(parents=True)
+    (mem / "archive" / "user").mkdir(parents=True)
+    (mem / "user" / "user-smoke.md").write_text(
+        "---\nid: user-smoke\nscope: user\nproject: null\ndate: '2026-11-18'\npinned: true\n---\n"
+        "The owner keeps the lighthouse notes in the bridge cache.\n", encoding="utf-8")
+    (mem / "projects" / "demo" / "sessions" / "hermes-smoke.md").write_text(
+        "---\nid: hermes-smoke\nscope: project\nproject: demo\ndate: '2026-11-19'\npinned: false\n---\n"
+        "# hermes session smoke\n\nThe bridge shipped the lighthouse screen.\n\n## Done\n- tested\n",
+        encoding="utf-8")
+    (mem / "archive" / "user" / "user-old.md").write_text(
+        "---\nid: user-old\nscope: user\ndate: '2020-01-01'\n---\nForgotten lighthouse note.\n",
+        encoding="utf-8")
+    (mem / "index.md").write_text("# Index\nlighthouse\n", encoding="utf-8")
+
     cfg = PlatformConfig(enabled=True, extra={"notify": False, "port": PORT, "host": "127.0.0.1",
                                               "db_path": str(tmp / "state.db"),
-                                              "devices_path": str(tmp / "devices.json"), "projects_path": str(tmp / "projects.json")})
+                                              "devices_path": str(tmp / "devices.json"), "projects_path": str(tmp / "projects.json"),
+                                              "memory_root": str(mem)})
     os.environ["PHONE_BRIDGE_PROJECTS_PATH"] = str(tmp / "projects.json")
     os.environ["PHONE_BRIDGE_DB_PATH"] = str(tmp / "state.db")
     ad = PhoneBridgeAdapter(cfg)
@@ -221,6 +240,47 @@ async def main() -> int:
                   and not out_proj["items"], f"{len(in_proj['items'])}/{len(out_proj['items'])}")
             need_auth = await http.get(f"{base}/v1/search", params={"q": "мост"})
             check("search requires a paired device", need_auth.status == 401, str(need_auth.status))
+
+            # ---- memory (brain vault): read-only search behind the same device auth ----
+            mem_need_auth = await http.get(f"{base}/v1/memory/search", params={"q": "lighthouse"})
+            check("memory search requires a paired device", mem_need_auth.status == 401,
+                  str(mem_need_auth.status))
+            memo = await (await http.get(f"{base}/v1/memory/search", headers=H,
+                                         params={"q": "lighthouse"})).json()
+            ids = [i["id"] for i in memo["items"]]
+            check("memory search finds notes from the vault", memo["available"] is True
+                  and set(ids) == {"user-smoke", "hermes-smoke"}, str(ids))
+            check("memory never returns archived notes or vault plumbing",
+                  "user-old" not in ids and "index" not in ids, str(ids))
+            first_note = memo["items"][0]
+            check("memory card carries date, project and a marked snippet",
+                  first_note["date"] in ("2026-11-18", "2026-11-19")
+                  and "<mark>lighthouse</mark>" in first_note["snippet"]
+                  and first_note["title"], str(first_note)[:160])
+            project_note = next(i for i in memo["items"] if i["id"] == "hermes-smoke")
+            user_note = next(i for i in memo["items"] if i["id"] == "user-smoke")
+            check("project note names its project, user note has none",
+                  project_note["project"] == {"slug": "demo", "name": "Demo Project"}
+                  and user_note["project"] is None, str(project_note["project"]))
+            check("memory echoes the query back", memo.get("q") == "lighthouse")
+            scoped_mem = await (await http.get(f"{base}/v1/memory/search", headers=H,
+                                               params={"q": "lighthouse", "project": "demo"})).json()
+            check("memory project filter", [i["id"] for i in scoped_mem["items"]] == ["hermes-smoke"],
+                  str([i["id"] for i in scoped_mem["items"]]))
+            miss = await (await http.get(f"{base}/v1/memory/search", headers=H,
+                                         params={"q": "no-such-word-anywhere"})).json()
+            check("memory: no match is an empty page, not an error",
+                  miss["available"] is True and miss["items"] == [])
+            check("memory empty q -> 400",
+                  (await http.get(f"{base}/v1/memory/search?q=", headers=H)).status == 400
+                  and (await http.get(f"{base}/v1/memory/search", headers=H)).status == 400)
+            check("memory garbage limit -> 400",
+                  (await http.get(f"{base}/v1/memory/search", headers=H,
+                                  params={"q": "lighthouse", "limit": "many"})).status == 400)
+            capped_mem = await (await http.get(f"{base}/v1/memory/search", headers=H,
+                                               params={"q": "lighthouse", "limit": "1"})).json()
+            check("memory limit caps the page", len(capped_mem["items"]) == 1,
+                  f"{len(capped_mem['items'])} items")
 
             # ---- composer catalogs: slash commands + models (desktop parity) ----
             cmds = await (await http.get(f"{base}/v1/commands", headers=H)).json()
