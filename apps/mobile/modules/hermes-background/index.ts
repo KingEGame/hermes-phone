@@ -15,6 +15,8 @@ interface NativeHermesBackground {
   nodeNotify?(key: string, title: string, text: string, options: string[], urgent: boolean, expiresInMs: number): void;
   nodeNotifyCancel?(key: string): void;
   takeNodeAnswers?(): Array<{ questionId: string; choice: string }>;
+  /** Desk mode (optional): window brightness 0..1 (negative = the system's), immersive system bars. */
+  setDesk?(immersive: boolean, brightness: number): void;
   addListener(
     event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer',
     handler: (body: Record<string, unknown>) => void,
@@ -120,5 +122,17 @@ export const HermesBackground = {
   /** Fires when a card button was tapped; call `takeNodeAnswers()` in the handler. */
   onNodeAnswer(handler: () => void): (() => void) | undefined {
     return native?.addListener('onNodeAnswer', () => handler())?.remove;
+  },
+
+  // Desk mode (MP-N5). False when the APK predates it: the desk then keeps the software dim only.
+  /** Immersive system bars and the window brightness (`brightness` < 0 hands it back to the system). */
+  setDesk(immersive: boolean, brightness: number): boolean {
+    if (!native?.setDesk) return false;
+    try {
+      native.setDesk(immersive, brightness);
+      return true;
+    } catch {
+      return false;
+    }
   },
 };

@@ -83,6 +83,7 @@ export class FaceController {
   private caption: string;
   private offline = false;
   private thermal: string | null = null;
+  private fpsCap: number | null = null;
   private lastBusId = 0;
 
   constructor(
@@ -147,6 +148,11 @@ export class FaceController {
     this.thermal = status ?? null;
   }
 
+  /** A frame-rate cap from the battery temperature (desk mode, `pause_heavy_above_c`); null lifts it. */
+  setFpsCap(cap: number | null): void {
+    this.fpsCap = cap;
+  }
+
   /** A mic level for the listening meter (no producer in Phase 1: the meter idles). */
   setLevel(level: number): void {
     this.motion.setLevel(level, this.seconds());
@@ -163,7 +169,7 @@ export class FaceController {
       caption: this.caption,
       offline: this.offline,
       expression: this.current,
-      intervalMs: 1000 / thermalFps(this.current, this.thermal),
+      intervalMs: 1000 / Math.min(thermalFps(this.current, this.thermal), this.fpsCap ?? Infinity),
     };
   }
 }

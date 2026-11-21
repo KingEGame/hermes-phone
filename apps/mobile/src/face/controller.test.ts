@@ -23,6 +23,16 @@ function setup() {
 }
 
 describe('frame rate', () => {
+  it('a heat cap from the desk lowers the frame rate and lifts again with null', () => {
+    const { face } = setup();
+    face.apply(express('joy', 1));
+    assert.equal(face.frame().intervalMs, 1000 / 30);
+    face.setFpsCap(12);
+    assert.equal(face.frame().intervalMs, 1000 / 12);
+    face.setFpsCap(null);
+    assert.equal(face.frame().intervalMs, 1000 / 30);
+  });
+
   it('12 fps for calm, away, sleep; 20 pensive; 30 otherwise (app.py frame_fps)', () => {
     for (const name of EXPRESSIONS) {
       const want = ['calm', 'away', 'sleep'].includes(name) ? 12 : name === 'pensive' ? 20 : 30;

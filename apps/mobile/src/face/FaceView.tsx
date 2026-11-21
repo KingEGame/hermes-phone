@@ -37,7 +37,7 @@ function renderNode(node: SvgNode, key: number): ReactElement {
 }
 
 export const CAPTION_COLOUR = 'rgb(200, 205, 215)';
-const CAPTION_H = 56;
+export const CAPTION_H = 56;
 const hexBg = `rgb(${BG[0]}, ${BG[1]}, ${BG[2]})`;
 
 export interface FaceViewProps {

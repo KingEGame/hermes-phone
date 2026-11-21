@@ -58,6 +58,9 @@ export interface StatusInput {
   face: { expression: string; sinceMs: number; fps?: number | null } | null;
   outbox: { pending: number; oldestAgeS: number };
   sensorsOn: Record<ConsentKey, boolean>;
+  /** Desk mode (MP-N5): the screen brightness the desk asks for, 0..1, and why it is dim (`night`, `thermal`). */
+  screenBrightness?: number | null;
+  dimReason?: string | null;
 }
 
 export function parseStartReason(v: unknown): StartReason {
@@ -127,7 +130,13 @@ export function buildStatus(i: StatusInput, charge: ChargeTracker): StatusPayloa
   if (b.plugged != null) p.battery.plugged = b.plugged;
   if (b.tempC != null && Number.isFinite(b.tempC)) p.battery.temp_c = Math.round(b.tempC * 10) / 10;
   if (b.health != null) p.battery.health = b.health;
-  if (i.snapshot.screenOn != null) p.screen = { on: i.snapshot.screenOn, mode: i.screenMode };
+  if (i.snapshot.screenOn != null) {
+    p.screen = { on: i.snapshot.screenOn, mode: i.screenMode };
+    if (i.screenBrightness != null && Number.isFinite(i.screenBrightness)) {
+      p.screen.brightness = Math.round(i.screenBrightness * 100) / 100;
+    }
+    if (i.dimReason) p.screen.dim_reason = i.dimReason;
+  }
   if (i.face) {
     p.face = { expression: i.face.expression, since_ms: Math.max(0, Math.round(i.face.sinceMs)) };
     if (i.face.fps != null) p.face.fps = i.face.fps;

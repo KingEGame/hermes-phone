@@ -21,6 +21,7 @@ import { appVersion, useBridge } from '../bridge/BridgeProvider';
 import { addressKind } from '../bridge/network';
 import { loadHub } from '../bridge/pairing';
 import { deviceKV } from '../bridge/pairing.device';
+import { liveDesk } from '../desk/liveDesk';
 import { NodeChannel, systemClock, type AnswerResult } from './channel';
 import { metaConfigStore } from './configCache';
 import { nodeEvents, type LinkInfo } from './events';
@@ -152,6 +153,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         read: async (): Promise<StatusInput | null> => {
           const stats = await outbox.stats();
           const face = channel.faceInfo();
+          const desk = liveDesk.current();
           return {
             nowMs: Date.now(),
             snapshot: (HermesBackground.nodeStatus() ?? {}) as NativeSnapshot,
@@ -160,7 +162,9 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
             configVersion: channel.info().configVersion,
             config: channel.getConfig(),
             netPath: bridgeRef.current.activeUrl ? addressKind(bridgeRef.current.activeUrl) : null,
-            screenMode: AppState.currentState === 'active' ? 'app' : 'background',
+            screenMode: desk ? desk.mode : AppState.currentState === 'active' ? 'app' : 'background',
+            screenBrightness: desk ? desk.level : null,
+            dimReason: desk ? desk.reason : null,
             face,
             outbox: { pending: stats.pending, oldestAgeS: stats.oldestAgeS },
             sensorsOn: { mic: false, camera: false, sensors: false }, // Phase 1 has no sensors
@@ -235,6 +239,8 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       }
 
       await channel.start();
+      // The desk reads the config the channel holds (the cache included: a restart does not re-push it).
+      liveDesk.setConfig(channel.getConfig());
       reporter.start();
       drain();
 

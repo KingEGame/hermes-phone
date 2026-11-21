@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { SecurityCard } from '../components/SecurityCard';
 import { NodeSettingsCard } from '../node/NodeSettingsCard';
+import { DeskSettingsCard } from '../desk/DeskSettingsCard';
 import { HubSwitcher, hubName } from '../components/HubSwitcher';
 import { SttLanguagePicker } from '../components/SttLanguagePicker';
 import { appVersion, useBridge } from '../bridge/BridgeProvider';
@@ -273,6 +274,8 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
       </View>
 
       <NodeSettingsCard />
+
+      <DeskSettingsCard onOpen={() => navigation.navigate('Desk')} />
 
       <Text style={styles.section}>Home screen</Text>
       <View style={styles.card}>

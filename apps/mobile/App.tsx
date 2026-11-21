@@ -7,10 +7,13 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { BridgeProvider, useBridge } from './src/bridge/BridgeProvider';
 import { NodeProvider } from './src/node/NodeProvider';
 import './src/face/liveFace'; // the face follows the node channel from app start, not from first screen
+import './src/desk/liveDesk'; // the desk's asks and config follow the node channel from app start too
+import { useDeskEnabled } from './src/desk/deskPrefs';
 import { LockGate } from './src/components/LockGate';
 import type { RootStackParamList } from './src/navigation/types';
 import { ChatScreen } from './src/screens/ChatScreen';
 import { CronScreen } from './src/screens/CronScreen';
+import { DeskScreen } from './src/screens/DeskScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { MateScreen } from './src/screens/MateScreen';
 import { MemoryScreen } from './src/screens/MemoryScreen';
@@ -53,6 +56,7 @@ const linking: LinkingOptions<RootStackParamList> = {
       Cron: 'cron',
       Tasks: 'tasks',
       TaskDetail: 'tasks/:board/:taskId',
+      Desk: 'desk',
     },
   },
 };
@@ -71,13 +75,14 @@ const navTheme = {
 
 function Root() {
   const bridge = useBridge();
+  const desk = useDeskEnabled();
   // Shares from other apps open the same «Поделиться в Hermes» screen (cold start or warm).
   useShareIntake(navigationRef, bridge.ready);
   // Launcher shortcuts (`hermes-phone://quick/…`) land on Home, which runs them.
   useQuickIntake(navigationRef, bridge.ready);
   // «Привет, Гермес» (off by default): a spoken wake opens the newest chat in «Разговор».
   useWakeWord(navigationRef, { enabled: bridge.wakeWord, mirror: bridge.mirror, ready: bridge.ready });
-  if (!bridge.ready) {
+  if (!bridge.ready || !desk.ready) {
     return (
       <View style={styles.boot}>
         <ActivityIndicator color={colors.accent} size="large" />
@@ -89,7 +94,8 @@ function Root() {
       <StatusBar style="dark" />
       <LockGate>
         <Stack.Navigator
-          initialRouteName={bridge.pairing.token ? 'Home' : 'Pair'}
+          // Desk mode (MP-N5): with the face on, the app opens on it, so a restart or the launcher shows the face.
+          initialRouteName={bridge.pairing.token ? (desk.enabled ? 'Desk' : 'Home') : 'Pair'}
           screenOptions={{
             headerStyle: { backgroundColor: colors.surface },
             headerTintColor: colors.text,
@@ -116,6 +122,7 @@ function Root() {
             options={({ route }) => ({ title: route.params.title ? `${route.params.title.slice(0, 24)}` : 'Task' })}
           />
           <Stack.Screen name="Mate" component={MateScreen} options={{ headerShown: false, animation: 'fade' }} />
+          <Stack.Screen name="Desk" component={DeskScreen} options={{ headerShown: false, animation: 'fade' }} />
           <Stack.Screen name="Record" component={RecordConversationScreen} options={{ title: 'Record conversation' }} />
         </Stack.Navigator>
       </LockGate>

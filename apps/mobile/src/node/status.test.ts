@@ -74,6 +74,17 @@ describe('buildStatus (§3.7)', () => {
     assert.equal(buildStatus(input({ snapshot: { screenOn: true } }), new ChargeTracker()), null);
   });
 
+  it('carries the desk screen mode, brightness and dim reason, and validates against the wire schema', () => {
+    const s = buildStatus(input({ screenMode: 'dark', screenBrightness: 0.0523, dimReason: 'night' }), new ChargeTracker())!;
+    assert.deepEqual(s.screen, { on: true, mode: 'dark', brightness: 0.05, dim_reason: 'night' });
+    validateFrame(wrap(s), 'node->gw');
+  });
+
+  it('leaves the desk fields out when no desk is running', () => {
+    const s = buildStatus(input({ screenBrightness: null, dimReason: null }), new ChargeTracker())!;
+    assert.deepEqual(s.screen, { on: true, mode: 'face' });
+  });
+
   it('missing optional parts are left out, not nulled', () => {
     const s = buildStatus(input({ snapshot: { battery: { pct: 50, charging: false } }, face: null, netPath: null }), new ChargeTracker())!;
     assert.deepEqual(s.battery, { pct: 50, charging: false });
