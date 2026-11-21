@@ -6,6 +6,7 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { BridgeProvider, useBridge } from './src/bridge/BridgeProvider';
 import { NodeProvider } from './src/node/NodeProvider';
+import './src/face/liveFace'; // the face follows the node channel from app start, not from first screen
 import { LockGate } from './src/components/LockGate';
 import type { RootStackParamList } from './src/navigation/types';
 import { ChatScreen } from './src/screens/ChatScreen';

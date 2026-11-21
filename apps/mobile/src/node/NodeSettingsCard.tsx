@@ -5,6 +5,7 @@
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useBridge } from '../bridge/BridgeProvider';
+import { FacePreviewButton } from '../face/FacePreview';
 import { useNode } from './NodeProvider';
 import { STATE_LABEL, stateHint, statusSummary } from './view';
 import { colors, radii, spacing, type, weight } from '../theme';
@@ -96,6 +97,7 @@ export function NodeSettingsCard() {
             <Text style={styles.buttonText}>Try again now</Text>
           </Pressable>
         ) : null}
+        <FacePreviewButton />
       </View>
     </>
   );
