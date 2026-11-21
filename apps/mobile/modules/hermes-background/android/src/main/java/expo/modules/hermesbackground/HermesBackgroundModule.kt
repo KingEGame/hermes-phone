@@ -110,8 +110,37 @@ class HermesBackgroundModule : Module() {
       sockets.remove(id)?.close(1000, "closed from app")
     }
 
+    // Mate node (Phase 1): read-only device state, cards with answer buttons. The channel is JS.
+    Function("nodeStatus") {
+      NodeBridge.status(context)
+    }
+
+    Function("nodeStartReason") {
+      NodeBridge.takeStartReason(context)
+    }
+
+    Function("nodeNotify") { key: String, title: String, text: String, options: List<String>, urgent: Boolean, expiresInMs: Double ->
+      NodeBridge.notify(context, key, title, text, options, urgent, expiresInMs.toLong())
+    }
+
+    Function("nodeNotifyCancel") { key: String ->
+      NodeBridge.cancel(context, key)
+    }
+
+    Function("takeNodeAnswers") {
+      NodeBridge.takeAnswers(context)
+    }
+
+    OnCreate {
+      NodeBridge.answerListener = { emit("onNodeAnswer", mapOf<String, Any?>()) }
+    }
+
+    OnDestroy {
+      NodeBridge.answerListener = null
+    }
+
     // Single Events(...) call: repeated calls overwrite eventsDefinition (last one wins),
     // and sendEvent() rejects any name not in the final list ("Unsupported event").
-    Events("onSocketOpen", "onSocketMessage", "onSocketClose")
+    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer")
   }
 }

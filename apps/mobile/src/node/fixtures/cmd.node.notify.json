@@ -1,0 +1,12 @@
+{
+  "kind": "ask",
+  "question_id": "mq-0123456789ab",
+  "text": "Сделаем сейчас?",
+  "options": [
+    "Сейчас",
+    "Вечером"
+  ],
+  "urgent": false,
+  "route": "speak+notify",
+  "expires_ms": 1795301340000
+}

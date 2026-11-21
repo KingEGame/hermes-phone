@@ -9,10 +9,27 @@ interface NativeHermesBackground {
   openSocket(url: string): number;
   sendSocket(id: number, text: string): void;
   closeSocket(id: number): void;
+  /** Mate node (optional: an older native build lacks these). */
+  nodeStatus?(): NativeNodeStatus;
+  nodeStartReason?(): string;
+  nodeNotify?(key: string, title: string, text: string, options: string[], urgent: boolean, expiresInMs: number): void;
+  nodeNotifyCancel?(key: string): void;
+  takeNodeAnswers?(): Array<{ questionId: string; choice: string }>;
   addListener(
-    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose',
+    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer',
     handler: (body: Record<string, unknown>) => void,
   ): { remove: () => void };
+}
+
+/** Read-only device state for the node status (§3.7). Every part is optional. */
+export interface NativeNodeStatus {
+  battery?: { pct: number; charging: boolean; plugged?: string | null; tempC?: number | null; health?: string | null };
+  screenOn?: boolean;
+  thermalStatus?: string;
+  locked?: boolean;
+  net?: { type: string; rssiDbm?: number | null };
+  device?: { model?: string | null; os?: string | null; patch?: string | null };
+  sinceBootS?: number;
 }
 
 const native = requireOptionalNativeModule<NativeHermesBackground>('HermesBackground');
@@ -66,5 +83,42 @@ export const HermesBackground = {
     handler: (body: Record<string, unknown>) => void,
   ): (() => void) | undefined {
     return native?.addListener(event, handler)?.remove;
+  },
+
+  // Mate node (Phase 1). All optional-chained: an APK built before this API simply reports nothing.
+  /** Battery, thermal, screen, lock, network, device. Null when the native side cannot say. */
+  nodeStatus(): NativeNodeStatus | null {
+    try {
+      return native?.nodeStatus?.() ?? null;
+    } catch {
+      return null;
+    }
+  },
+  /** `boot` / `update` once after such a start, else `unknown`. */
+  nodeStartReason(): string {
+    try {
+      return native?.nodeStartReason?.() ?? 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  },
+  /** A heads-up card for a Mate message; `options` become buttons when previews are allowed. */
+  nodeNotify(key: string, title: string, text: string, options: string[], urgent: boolean, expiresInMs: number): void {
+    native?.nodeNotify?.(key, title, text, options, urgent, expiresInMs);
+  },
+  nodeNotifyCancel(key: string): void {
+    native?.nodeNotifyCancel?.(key);
+  },
+  /** Answers tapped on cards since the last call (the store is emptied). */
+  takeNodeAnswers(): Array<{ questionId: string; choice: string }> {
+    try {
+      return native?.takeNodeAnswers?.() ?? [];
+    } catch {
+      return [];
+    }
+  },
+  /** Fires when a card button was tapped; call `takeNodeAnswers()` in the handler. */
+  onNodeAnswer(handler: () => void): (() => void) | undefined {
+    return native?.addListener('onNodeAnswer', () => handler())?.remove;
   },
 };

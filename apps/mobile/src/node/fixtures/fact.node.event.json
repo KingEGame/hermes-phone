@@ -1,0 +1,12 @@
+{
+  "type": "event",
+  "topic": "fact.node.event",
+  "id": "n-3f9c1c2e-000134",
+  "ts": 1795300001000,
+  "seq": 134,
+  "payload": {
+    "kind": "app_started",
+    "reason": "boot",
+    "since_boot_s": 41
+  }
+}

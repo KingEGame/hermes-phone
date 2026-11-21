@@ -1,0 +1,37 @@
+{
+  "type": "node.config",
+  "config_version": 8,
+  "issued_ms": 1795300000160,
+  "config": {
+    "consent": {
+      "mic": false,
+      "camera": false,
+      "sensors": false
+    },
+    "quiet_hours": "23:00-07:00",
+    "face": {
+      "caption": true
+    },
+    "desk": {
+      "brightness_floor": 0.05,
+      "brightness_night_max": 0.1,
+      "drift_px": 4,
+      "drift_period_s": 45,
+      "screen_off_when_away_s": 1800,
+      "screen_off_in_quiet_hours": true
+    },
+    "status": {
+      "interval_s": 60
+    },
+    "diag": {
+      "express_ack": false
+    },
+    "charge": {
+      "limit_expected_pct": 80,
+      "warn_temp_c": 38
+    },
+    "thermal": {
+      "pause_heavy_above_c": 40
+    }
+  }
+}

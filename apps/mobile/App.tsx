@@ -5,6 +5,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { BridgeProvider, useBridge } from './src/bridge/BridgeProvider';
+import { NodeProvider } from './src/node/NodeProvider';
 import { LockGate } from './src/components/LockGate';
 import type { RootStackParamList } from './src/navigation/types';
 import { ChatScreen } from './src/screens/ChatScreen';
@@ -125,7 +126,9 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <BridgeProvider>
-        <Root />
+        <NodeProvider>
+          <Root />
+        </NodeProvider>
       </BridgeProvider>
     </SafeAreaProvider>
   );
