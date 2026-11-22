@@ -63,6 +63,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       './plugins/with-no-backup',
       // «Поделиться в Hermes»: ACTION_SEND (text/plain, image/*) on MainActivity.
       './plugins/with-share-target',
+      // MP-N5: HOME launcher filter on MainActivity, so the app comes up as the desk face after unlock.
+      './plugins/with-desk-launcher',
       // Launcher shortcuts: long-press the icon → new chat / dictate / last chat (shortcuts.xml).
       './plugins/with-app-shortcuts',
       // T11: audio recording

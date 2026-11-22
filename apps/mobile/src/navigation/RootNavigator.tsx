@@ -1,6 +1,7 @@
 import React from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { getFocusedRouteNameFromRoute } from '@react-navigation/native';
 import type { RootStackParamList, RootTabParamList } from './types';
 import { HomeScreen } from '../screens/HomeScreen';
 import { SessionsScreen } from '../screens/SessionsScreen';
@@ -17,6 +18,7 @@ import { CronScreen } from '../screens/CronScreen';
 import { TasksScreen } from '../screens/TasksScreen';
 import { TaskDetailScreen } from '../screens/TaskDetailScreen';
 import { MateScreen } from '../screens/MateScreen';
+import { DeskScreen } from '../screens/DeskScreen';
 import { RecordConversationScreen } from '../screens/RecordConversationScreen';
 import { PairScreen } from '../screens/PairScreen';
 import { Home, MessageSquare, Kanban, Clock, Settings } from 'lucide-react-native';
@@ -30,7 +32,7 @@ export type { RootTabParamList } from './types';
 const Tab = createBottomTabNavigator<RootTabParamList>();
 
 /** Таб-бар: 5 основных табов, каждый со своим стеком */
-export function RootTabNavigator() {
+export function RootTabNavigator({ deskEnabled = false }: { deskEnabled?: boolean }) {
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
@@ -40,13 +42,16 @@ export function RootTabNavigator() {
       {/* Главная — дашборд */}
       <Tab.Screen
         name="Home"
-        component={HomeStack}
-        options={{
+        // Desk mode (MP-N5): with the face on, the Home tab opens on Desk, so a restart or the launcher shows the face.
+        children={() => <HomeStack initial={deskEnabled ? 'Desk' : 'Home'} />}
+        options={({ route }) => ({
+          // The desk face is full screen: no tab bar while it is shown.
+          tabBarStyle: (getFocusedRouteNameFromRoute(route) ?? (deskEnabled ? 'Desk' : 'Home')) === 'Desk' ? { display: 'none' } : undefined,
           tabBarLabel: 'Главная',
           tabBarIcon: ({ focused, color }) => (
             <TabIcon name="Home" focused={focused} color={color} />
           ),
-        }}
+        })}
       />
       {/* Чаты — список всех сессий */}
       <Tab.Screen
@@ -97,9 +102,9 @@ export function RootTabNavigator() {
 }
 
 /** Каждый таб — свой стек, чтобы сохранять навигацию внутри таба */
-function HomeStack() {
+function HomeStack({ initial = 'Home' }: { initial?: 'Home' | 'Desk' }) {
   return (
-    <Stack.Navigator>
+    <Stack.Navigator initialRouteName={initial}>
       <Stack.Screen name="Home" component={HomeScreen} options={{ headerShown: false }} />
       <Stack.Screen name="Search" component={SearchScreen} options={{ title: 'Search' }} />
       <Stack.Screen name="Memory" component={MemoryScreen} options={{ title: 'Память' }} />
@@ -107,6 +112,7 @@ function HomeStack() {
       <Stack.Screen name="Project" component={ProjectScreen} options={{ title: 'Project' }} />
       <Stack.Screen name="GitChanges" component={GitChangesScreen} options={{ title: 'Изменения' }} />
       <Stack.Screen name="Mate" component={MateScreen} options={{ headerShown: false, animation: 'fade' }} />
+      <Stack.Screen name="Desk" component={DeskScreen} options={{ headerShown: false, animation: 'fade' }} />
     </Stack.Navigator>
   );
 }

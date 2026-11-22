@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+import { describe, it } from 'node:test';
+import { diffManifests, findMateManifest, parseManifest, verifyDir } from './fixtures/check-fixtures';
+import { FIXTURE_DIR, fixture } from './testkit';
+import {
+  CLOSE,
+  FrameError,
+  KNOWN_TYPES,
+  PHASE1_CAPABILITIES,
+  eventFrame,
+  negotiate,
+  nodeEventId,
+  nodeHello,
+  nodeUrl,
+  parseGatewayFrame,
+  validateFrame,
+  validateNotifyPayload,
+  type Direction,
+} from './protocol';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+/** Which way each fixture travels. `cmd.node.notify` is a bus payload, handled separately. */
+const DIRECTION: Record<string, Direction> = {
+  'node.hello': 'node->gw',
+  'node.config.ack': 'node->gw',
+  ping: 'node->gw',
+  bye: 'node->gw',
+  'fact.node.status': 'node->gw',
+  'fact.node.event': 'node->gw',
+  'fact.owner.answer': 'node->gw',
+  'gw.hello': 'gw->node',
+  'node.config': 'gw->node',
+  pong: 'gw->node',
+  ack: 'gw->node',
+  'ask.close': 'gw->node',
+  error: 'gw->node',
+  'cmd.body.express': 'gw->node',
+  'cmd.pet.speak': 'gw->node',
+  'cmd.owner.ask': 'gw->node',
+  'cmd.owner.tell': 'gw->node',
+};
+
+const names = readdirSync(FIXTURE_DIR)
+  .filter((n) => n.endsWith('.json'))
+  .map((n) => n.replace(/\.json$/, ''));
+
+function bad(frame: unknown, dir?: Direction): FrameError {
+  try {
+    validateFrame(frame, dir);
+  } catch (e) {
+    assert.ok(e instanceof FrameError, 'throws FrameError');
+    return e;
+  }
+  assert.fail('frame was accepted');
+}
+
+describe('fixtures', () => {
+  it('there are the 18 conformance fixtures', () => {
+    assert.equal(names.length, 18);
+  });
+
+  it('every fixture file is covered by a direction or the bus-payload check', () => {
+    for (const n of names) assert.ok(n in DIRECTION || n === 'cmd.node.notify', `no direction for ${n}`);
+  });
+
+  for (const n of Object.keys(DIRECTION)) {
+    it(`${n}.json validates ${DIRECTION[n]}`, () => {
+      const f = fixture(n);
+      assert.equal(validateFrame(f, DIRECTION[n]), f);
+      validateFrame(f); // and structurally, with no direction
+    });
+  }
+
+  it('cmd.node.notify.json is a valid bus payload', () => {
+    assert.equal(validateNotifyPayload(fixture('cmd.node.notify')).kind, 'ask');
+  });
+
+  it('gateway frames also parse from text', () => {
+    for (const n of Object.keys(DIRECTION).filter((k) => DIRECTION[k] === 'gw->node')) {
+      const r = parseGatewayFrame(JSON.stringify(fixture(n)));
+      assert.ok(r.ok, `${n}`);
+    }
+  });
+
+  it('a node-bound direction rejects node-only types and vice versa', () => {
+    assert.equal(bad(fixture('node.hello'), 'gw->node').code, 'UNKNOWN_TYPE');
+    assert.equal(bad(fixture('gw.hello'), 'node->gw').code, 'UNKNOWN_TYPE');
+  });
+
+  it('MANIFEST.sha256 matches the files and lists all of them', () => {
+    assert.deepEqual(verifyDir(FIXTURE_DIR), []);
+    assert.equal(parseManifest(readFileSync(join(FIXTURE_DIR, 'MANIFEST.sha256'), 'utf8')).size, 18);
+  });
+
+  it('the manifest is equal to the Mate repo manifest when that repo is reachable', (t) => {
+    const mate = findMateManifest();
+    if (!mate) {
+      t.skip('Mate repo manifest not reachable');
+      return;
+    }
+    const diff = diffManifests(parseManifest(readFileSync(join(FIXTURE_DIR, 'MANIFEST.sha256'), 'utf8')), parseManifest(readFileSync(mate, 'utf8')));
+    assert.deepEqual(diff, []);
+  });
+});
+
+describe('manifest helpers', () => {
+  it('diffManifests names every kind of drift', () => {
+    const a = new Map([['x.json', '1'], ['y.json', '2']]);
+    const b = new Map([['x.json', '1'], ['y.json', '3'], ['z.json', '4']]);
+    assert.deepEqual(diffManifests(a, b).sort(), ['y.json: differs from the Mate repo', 'z.json: only in the Mate repo']);
+    assert.deepEqual(diffManifests(a, new Map([['x.json', '1']])), ['y.json: only in the phone repo']);
+  });
+
+  it('parseManifest ignores junk lines', () => {
+    const h = 'a'.repeat(64);
+    assert.deepEqual([...parseManifest(`${h}  ok.json\nnot a hash line\n`)], [['ok.json', h]]);
+  });
+});
+
+describe('validation rules (one per rule)', () => {
+  it('rejects non-objects, a missing type, an unknown type', () => {
+    assert.equal(bad([]).code, 'VALIDATION_ERROR');
+    assert.equal(bad({}).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ type: 'nope' }).code, 'UNKNOWN_TYPE');
+  });
+
+  it('events: topic, id, ts, payload, seq and ref rules', () => {
+    const e = fixture('fact.owner.answer');
+    assert.equal(bad({ ...e, topic: 'Bad Topic' }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...e, id: '' }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...e, ts: 'x' }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...e, payload: 1 }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...e, seq: undefined }, 'node->gw').code, 'VALIDATION_ERROR');
+    const g = fixture('cmd.body.express');
+    assert.equal(bad({ ...g, ref: undefined }, 'gw->node').code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...g, id: 'bus:1' }, 'gw->node').code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...g, replay: true }, 'gw->node').code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...g, topic: 'cmd.owner.other' }, 'gw->node').code, 'VALIDATION_ERROR');
+  });
+
+  it('cmd.body.express: 13 names, ranges', () => {
+    const g = fixture('cmd.body.express');
+    assert.equal(bad({ ...g, payload: { ...g.payload, expression: 'angry' } }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...g, payload: { ...g.payload, intensity: 1.5 } }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...g, payload: { ...g.payload, speaking: 'yes' } }).code, 'VALIDATION_ERROR');
+  });
+
+  it('cmd.pet.speak: envelope values 0..1, and no PC-only fields', () => {
+    const g = fixture('cmd.pet.speak');
+    assert.equal(bad({ ...g, payload: { ...g.payload, envelope: [0, 2] } }).code, 'VALIDATION_ERROR');
+    for (const k of ['audio', 'badge', 'expr', 'gesture']) {
+      assert.equal(bad({ ...g, payload: { ...g.payload, [k]: 'x' } }, 'gw->node').code, 'VALIDATION_ERROR', k);
+    }
+  });
+
+  it('asks: 1 to 5 unique options of at most 40 characters', () => {
+    const a = fixture('cmd.owner.ask');
+    const withOptions = (options: unknown) => ({ ...a, payload: { ...a.payload, options } });
+    assert.equal(bad(withOptions([])).code, 'VALIDATION_ERROR');
+    assert.equal(bad(withOptions(['a', 'b', 'c', 'd', 'e', 'f'])).code, 'VALIDATION_ERROR');
+    assert.equal(bad(withOptions(['a', 'a'])).code, 'VALIDATION_ERROR');
+    assert.equal(bad(withOptions(['x'.repeat(41)])).code, 'VALIDATION_ERROR');
+    assert.equal(bad(withOptions([''])).code, 'VALIDATION_ERROR');
+  });
+
+  it('status: battery and sensors_on are required, sensors are booleans', () => {
+    const s = fixture('fact.node.status');
+    const { battery: _b, ...noBattery } = s.payload;
+    assert.equal(bad({ ...s, payload: noBattery }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...s, payload: { ...s.payload, sensors_on: { mic: 1, camera: false, sensors: false } } }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...s, payload: { ...s.payload, app: { ...s.payload.app, last_start_reason: 'whim' } } }).code, 'VALIDATION_ERROR');
+  });
+
+  it('fact.node.event kinds carry their fields', () => {
+    const e = fixture('fact.node.event');
+    assert.equal(bad({ ...e, payload: { kind: 'app_started', reason: 'whim' } }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...e, payload: { kind: 'battery_low' } }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...e, payload: { kind: 'config_rejected', keys: 'x' } }).code, 'VALIDATION_ERROR');
+    validateFrame({ ...e, payload: { kind: 'unlocked' } }, 'node->gw');
+  });
+
+  it('hello: node_id characters, protocol range, short install_id', () => {
+    const h = fixture('node.hello');
+    assert.equal(bad({ ...h, node_id: 'Pixel 7' }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...h, protocol: { min: 2, max: 1 } }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...h, install_id: 'abc' }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...h, token: undefined }).code, 'VALIDATION_ERROR');
+  });
+
+  it('ask.close and error: closed vocabularies', () => {
+    assert.equal(bad({ ...fixture('ask.close'), reason: 'because' }).code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...fixture('error'), code: 'WHATEVER' }).code, 'VALIDATION_ERROR');
+  });
+
+  it('unknown fields are ignored', () => {
+    validateFrame({ ...fixture('gw.hello'), future_field: [1, 2, 3] }, 'gw->node');
+  });
+
+  it('parseGatewayFrame never throws: bad JSON, oversize, invalid', () => {
+    assert.deepEqual(parseGatewayFrame('{nope'), { ok: false, code: 'BAD_JSON', message: 'not JSON' });
+    assert.equal(parseGatewayFrame('x'.repeat(70_000)).ok, false);
+    assert.equal(parseGatewayFrame(JSON.stringify({ type: 'ping', ts: 1 })).ok, false); // a node-only type
+  });
+
+  it('KNOWN_TYPES covers both families', () => {
+    for (const t of ['node.hello', 'gw.hello', 'node.config', 'node.config.ack', 'node.config.get', 'ping', 'pong', 'ack', 'ask.close', 'error', 'bye', 'event']) {
+      assert.ok(KNOWN_TYPES.includes(t), t);
+    }
+  });
+});
+
+describe('builders', () => {
+  it('node.hello declares only Phase 1 capabilities — no mic, camera or sensors', () => {
+    const h = nodeHello({
+      nodeId: 'pixel7',
+      installId: '3f9c1c2e-6a52-4a87-9d0e-0a8e5b0f7a11',
+      token: 't',
+      configVersion: 0,
+      outbox: { pending: 0, last_seq: 0 },
+      clockMs: 1,
+    });
+    validateFrame(h, 'node->gw');
+    assert.deepEqual(h.capabilities, [...PHASE1_CAPABILITIES]);
+    for (const banned of ['mic', 'camera', 'sensors']) assert.ok(!(h.capabilities as string[]).includes(banned));
+  });
+
+  it('eventFrame validates node->gw, with replay only when asked', () => {
+    const row = { seq: 132, id: nodeEventId('3f9c1c2e-6a52-4a87-9d0e-0a8e5b0f7a11', 132), topic: 'fact.owner.answer', ts: 5, payload: fixture('fact.owner.answer').payload };
+    assert.equal(row.id, 'n-3f9c1c2e-000132');
+    const f = eventFrame(row, false);
+    validateFrame(f, 'node->gw');
+    assert.equal('replay' in f, false);
+    assert.equal(eventFrame(row, true).replay, true);
+  });
+
+  it('nodeUrl: wss, port 8098, /v1/node; IPv6 and names', () => {
+    assert.equal(nodeUrl('https://192.168.12.5:8097'), 'wss://192.168.12.5:8098/v1/node');
+    assert.equal(nodeUrl('https://kingwarpc.tail1234.ts.net:8097/'), 'wss://kingwarpc.tail1234.ts.net:8098/v1/node');
+    assert.equal(nodeUrl('https://[fd7a::1]:8097'), 'wss://[fd7a::1]:8098/v1/node');
+    assert.equal(nodeUrl('nonsense'), null);
+  });
+
+  it('negotiate picks the highest shared version', () => {
+    assert.equal(negotiate(1, 1), 1);
+    assert.equal(negotiate(1, 3), 1);
+    assert.equal(negotiate(2, 3), null);
+    assert.equal(negotiate(3, 2), null);
+  });
+
+  it('close codes match §3.8', () => {
+    assert.deepEqual(
+      { r: CLOSE.RESTARTING, u: CLOSE.UNAUTHORIZED, v: CLOSE.REVOKED, s: CLOSE.SUPERSEDED, d: CLOSE.NODE_DISABLED, p: CLOSE.PROTOCOL_UNSUPPORTED, t: CLOSE.HELLO_TIMEOUT, b: CLOSE.BINARY_FRAME, l: CLOSE.RATE_LIMITED },
+      { r: 1012, u: 4001, v: 4003, s: 4009, d: 4010, p: 4400, t: 4408, b: 4415, l: 4429 },
+    );
+  });
+});

@@ -1,0 +1,310 @@
+/**
+ * React wiring of the node channel (§2–§4): owns one `NodeChannel` per (paired PC, node name) while the switch is
+ * on, feeds it the token store, the TLS-pinned native socket and the address in use, runs the status loop, and
+ * turns the channel's events into cards and Android notifications.
+ *
+ * The face (MP-N4) does not go through React: it subscribes to `nodeEvents.face` from `./events`.
+ *
+ * Keeping the process alive: the channel lives in the JS runtime of the app process; the existing foreground
+ * service (`HermesBridgeService`, type `remoteMessaging`) is what keeps that process running with the app
+ * closed, so switching the node on switches that service on (via the bridge's own "background notifications"
+ * preference). No new service type, no microphone, no camera.
+ */
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { AppState, Dimensions, PixelRatio } from 'react-native';
+import Constants from 'expo-constants';
+import * as Crypto from 'expo-crypto';
+import * as Network from 'expo-network';
+import * as SecureStore from 'expo-secure-store';
+import { HermesBackground } from '../../modules/hermes-background';
+import { appVersion, useBridge } from '../bridge/BridgeProvider';
+import { addressKind } from '../bridge/network';
+import { loadHub } from '../bridge/pairing';
+import { deviceKV } from '../bridge/pairing.device';
+import { liveDesk } from '../desk/liveDesk';
+import { NodeChannel, systemClock, type AnswerResult } from './channel';
+import { metaConfigStore } from './configCache';
+import { nodeEvents, type LinkInfo } from './events';
+import { NodeNotifyHost } from './NodeNotifyHost';
+import { NodeOutbox, TOPIC_STATUS } from './outbox';
+import { openNodeDb } from './outbox.device';
+import { isNodeId, nodeUrl, type StatusPayload } from './protocol';
+import { openNodeSocket } from './socket';
+import { StatusReporter, parseStartReason, type NativeSnapshot, type StatusInput } from './status';
+import { EMPTY_CARDS, cardTitle, notifyKey, reduceCards, uiState, type CardAction, type CardState, type NodeUiState } from './view';
+
+const ENABLED_KEY = 'node_enabled';
+const NODE_ID_KEY = 'node_id';
+export const DEFAULT_NODE_ID = 'pixel7';
+const PROCESS_START = Date.now();
+/** An answer tapped on a card before the ask is known again (app was killed) waits this long for the PC to re-send it. */
+const TAP_PATIENCE_MS = 20 * 60_000;
+
+export interface NodeApi {
+  /** False until the saved switch and name are read. */
+  ready: boolean;
+  enabled: boolean;
+  setEnabled: (on: boolean) => Promise<void>;
+  nodeId: string;
+  /** Rename the node; false when the name is not `[a-z0-9_-]{1,32}`. */
+  setNodeId: (id: string) => Promise<boolean>;
+  link: LinkInfo | null;
+  state: NodeUiState;
+  lastStatus: { at: number; payload: StatusPayload } | null;
+  cards: CardState;
+  answer: (questionId: string, choice: string) => Promise<AnswerResult>;
+  dismissToast: (id: string) => void;
+  /** "Try again now": a new token in the store, a changed network, the user's tap. */
+  retry: () => void;
+}
+
+const Ctx = createContext<NodeApi | null>(null);
+
+function screenInfo() {
+  const s = Dimensions.get('screen');
+  const scale = PixelRatio.get();
+  return { w: Math.round(s.width * scale), h: Math.round(s.height * scale), density: Math.round(scale * 160), fps_max: 60 };
+}
+
+export function NodeProvider({ children }: { children: React.ReactNode }) {
+  const bridge = useBridge();
+  const bridgeRef = useRef(bridge);
+  bridgeRef.current = bridge;
+
+  const [ready, setReady] = useState(false);
+  const [enabled, setEnabledState] = useState(false);
+  const [nodeId, setNodeIdState] = useState(DEFAULT_NODE_ID);
+  const [link, setLink] = useState<LinkInfo | null>(null);
+  const [lastStatus, setLastStatus] = useState<{ at: number; payload: StatusPayload } | null>(null);
+  const [cards, dispatchCards] = useReducer((s: CardState, a: CardAction) => reduceCards(s, a, Date.now()), EMPTY_CARDS);
+  const channelRef = useRef<NodeChannel | null>(null);
+  const reporterRef = useRef<StatusReporter | null>(null);
+
+  useEffect(() => {
+    void Promise.all([SecureStore.getItemAsync(ENABLED_KEY), SecureStore.getItemAsync(NODE_ID_KEY)]).then(([on, id]) => {
+      setEnabledState(on === '1');
+      if (id && isNodeId(id)) setNodeIdState(id);
+      setReady(true);
+    });
+  }, []);
+
+  const setEnabled = useCallback(async (on: boolean) => {
+    await SecureStore.setItemAsync(ENABLED_KEY, on ? '1' : '0');
+    // The channel lives in the app process; the foreground service keeps that process alive in the background.
+    if (on && !bridgeRef.current.backgroundNotify) await bridgeRef.current.setBackgroundNotify(true);
+    setEnabledState(on);
+  }, []);
+
+  const setNodeId = useCallback(async (id: string) => {
+    const clean = id.trim().toLowerCase();
+    if (!isNodeId(clean)) return false;
+    await SecureStore.setItemAsync(NODE_ID_KEY, clean);
+    setNodeIdState(clean);
+    return true;
+  }, []);
+
+  const hubKey = bridge.activeHubKey;
+  const hasToken = !!bridge.pairing.token;
+
+  useEffect(() => {
+    if (!ready || !enabled || !bridge.ready || !hubKey || !hasToken) {
+      setLink(null);
+      return;
+    }
+    let cancelled = false;
+    let teardown: (() => void) | null = null;
+
+    void (async () => {
+      const db = await openNodeDb(hubKey);
+      const outbox = new NodeOutbox(db, { newInstallId: () => Crypto.randomUUID() });
+      await outbox.open();
+      if (cancelled) return;
+
+      const startReason = parseStartReason(HermesBackground.nodeStartReason());
+      const build = Constants.expoConfig?.android?.versionCode ?? 0;
+      const channel = new NodeChannel({
+        nodeId,
+        clock: systemClock,
+        events: nodeEvents,
+        openSocket: openNodeSocket,
+        outbox,
+        config: metaConfigStore(outbox),
+        device: { appVersion: appVersion(), build, display: screenInfo() },
+        // The best address first (what the bridge socket uses), then the PC's other known ones, two tries each.
+        url: (attempt) => {
+          const b = bridgeRef.current;
+          const list = [b.activeUrl, ...b.pairing.addresses.filter((u) => u !== b.activeUrl)].filter(Boolean);
+          const pick = list.length ? list[Math.floor(attempt / 2) % list.length] : null;
+          return pick ? nodeUrl(pick) : null;
+        },
+        // Read the store on EVERY (re)connect: the bridge socket may have rotated the token meanwhile (§2.3).
+        getToken: async () => {
+          const rec = bridgeRef.current.hubs.find((h) => h.key === hubKey);
+          return rec ? ((await loadHub(deviceKV, rec))?.token ?? null) : null;
+        },
+      });
+      const reporter = new StatusReporter({
+        clock: systemClock,
+        intervalS: () => channel.getConfig().status.interval_s,
+        emit: async (topic, payload) => {
+          if (topic === TOPIC_STATUS) setLastStatus({ at: Date.now(), payload: payload as StatusPayload });
+          await channel.emit(topic, payload);
+        },
+        read: async (): Promise<StatusInput | null> => {
+          const stats = await outbox.stats();
+          const face = channel.faceInfo();
+          const desk = liveDesk.current();
+          return {
+            nowMs: Date.now(),
+            snapshot: (HermesBackground.nodeStatus() ?? {}) as NativeSnapshot,
+            app: { version: appVersion(), build, startedAtMs: PROCESS_START },
+            startReason,
+            configVersion: channel.info().configVersion,
+            config: channel.getConfig(),
+            netPath: bridgeRef.current.activeUrl ? addressKind(bridgeRef.current.activeUrl) : null,
+            screenMode: desk ? desk.mode : AppState.currentState === 'active' ? 'app' : 'background',
+            screenBrightness: desk ? desk.level : null,
+            dimReason: desk ? desk.reason : null,
+            face,
+            outbox: { pending: stats.pending, oldestAgeS: stats.oldestAgeS },
+            sensorsOn: { mic: false, camera: false, sensors: false }, // Phase 1 has no sensors
+          };
+        },
+      });
+      channelRef.current = channel;
+      reporterRef.current = reporter;
+
+      // Asks the phone knows about, to re-post as notifications when the app goes to the background.
+      const openAsks = new Map<string, { text: string; options: string[]; urgent: boolean; localExpiresMs: number }>();
+      // Taps on a card that happened before the channel knew the ask (JS restarted): retried when it is re-sent.
+      const pendingTaps: Array<{ questionId: string; choice: string; at: number }> = [];
+
+      const post = (key: string, text: string, options: string[], urgent: boolean, localExpiresMs: number) =>
+        HermesBackground.nodeNotify(key, cardTitle(urgent), text, options, urgent, Math.max(0, localExpiresMs - Date.now()));
+
+      const tap = async (questionId: string, choice: string) => {
+        const r = await channel.answer(questionId, choice);
+        if (!r.ok && r.reason === 'unknown') pendingTaps.push({ questionId, choice, at: Date.now() });
+        return r;
+      };
+      const drain = () => {
+        for (const a of HermesBackground.takeNodeAnswers()) void tap(a.questionId, a.choice);
+      };
+
+      const offLink = nodeEvents.link.on((l) => {
+        setLink(l);
+        if (l.kind === 'live') reporter.poke();
+      });
+      const offNotify = nodeEvents.notify.on((e) => {
+        dispatchCards(e);
+        if (e.type === 'tell') {
+          if (AppState.currentState !== 'active' || e.urgent) post(notifyKey(e), e.text, [], e.urgent, e.localExpiresMs);
+        } else if (e.type === 'ask') {
+          openAsks.set(e.questionId, { text: e.text, options: e.options, urgent: e.urgent, localExpiresMs: e.localExpiresMs });
+          if (AppState.currentState !== 'active' || e.urgent) post(notifyKey(e), e.text, e.options, e.urgent, e.localExpiresMs);
+          // A tap made while the ask was unknown can be delivered now.
+          for (let i = pendingTaps.length - 1; i >= 0; i--) {
+            const p = pendingTaps[i]!;
+            if (Date.now() - p.at > TAP_PATIENCE_MS) pendingTaps.splice(i, 1);
+            else if (p.questionId === e.questionId) {
+              pendingTaps.splice(i, 1);
+              void channel.answer(p.questionId, p.choice);
+            }
+          }
+        } else if (e.type === 'ask_close') {
+          openAsks.delete(e.questionId);
+          HermesBackground.nodeNotifyCancel(e.questionId);
+        }
+      });
+      const offAnswer = HermesBackground.onNodeAnswer(drain);
+      const offApp = AppState.addEventListener('change', (st) => {
+        if (st === 'active') {
+          // The in-app cards are in front now: drop the shade copies, then catch up.
+          for (const q of openAsks.keys()) HermesBackground.nodeNotifyCancel(q);
+          drain();
+          channel.kick();
+        } else {
+          for (const [q, a] of openAsks) if (a.localExpiresMs > Date.now()) post(q, a.text, a.options, a.urgent, a.localExpiresMs);
+        }
+        reporter.poke();
+      });
+      let offNet: { remove: () => void } | null = null;
+      try {
+        offNet = Network.addNetworkStateListener(() => {
+          channel.kick();
+          reporter.poke();
+        });
+      } catch {
+        /* no network listener on this platform: foreground kicks still work */
+      }
+
+      await channel.start();
+      // The desk reads the config the channel holds (the cache included: a restart does not re-push it).
+      liveDesk.setConfig(channel.getConfig());
+      reporter.start();
+      drain();
+
+      teardown = () => {
+        offLink();
+        offNotify();
+        offAnswer?.();
+        offApp.remove();
+        offNet?.remove();
+        reporter.stop();
+        channel.stop('switched_off');
+        for (const q of openAsks.keys()) HermesBackground.nodeNotifyCancel(q);
+        if (channelRef.current === channel) channelRef.current = null;
+        if (reporterRef.current === reporter) reporterRef.current = null;
+        dispatchCards({ type: 'reset' });
+      };
+      if (cancelled) teardown();
+    })();
+
+    return () => {
+      cancelled = true;
+      teardown?.();
+      setLink(null);
+    };
+  }, [ready, enabled, nodeId, hubKey, hasToken, bridge.ready]);
+
+  // The bridge moved to another address (home Wi-Fi ↔ Tailscale): redial the node channel too.
+  useEffect(() => {
+    channelRef.current?.kick();
+  }, [bridge.activeUrl]);
+
+  // Cards fade on their own; one tick per second while any is showing.
+  const showing = cards.toasts.length + cards.asks.length > 0;
+  useEffect(() => {
+    if (!showing) return;
+    const t = setInterval(() => dispatchCards({ type: 'prune', now: Date.now() }), 1000);
+    return () => clearInterval(t);
+  }, [showing]);
+
+  const answer = useCallback(async (questionId: string, choice: string): Promise<AnswerResult> => {
+    const ch = channelRef.current;
+    if (!ch) return { ok: false, reason: 'unknown' };
+    const r = await ch.answer(questionId, choice);
+    if (r.ok) HermesBackground.nodeNotifyCancel(questionId);
+    return r;
+  }, []);
+  const dismissToast = useCallback((id: string) => dispatchCards({ type: 'dismiss_toast', id }), []);
+  const retry = useCallback(() => channelRef.current?.kick(), []);
+
+  const value = useMemo<NodeApi>(
+    () => ({ ready, enabled, setEnabled, nodeId, setNodeId, link, state: uiState(enabled, link), lastStatus, cards, answer, dismissToast, retry }),
+    [ready, enabled, setEnabled, nodeId, setNodeId, link, lastStatus, cards, answer, dismissToast, retry],
+  );
+
+  return (
+    <Ctx.Provider value={value}>
+      {children}
+      <NodeNotifyHost cards={cards} onAnswer={(q, c) => void answer(q, c)} onDismissToast={dismissToast} />
+    </Ctx.Provider>
+  );
+}
+
+export function useNode(): NodeApi {
+  const v = useContext(Ctx);
+  if (!v) throw new Error('useNode must be used inside <NodeProvider>');
+  return v;
+}

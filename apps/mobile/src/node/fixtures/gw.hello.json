@@ -1,0 +1,15 @@
+{
+  "type": "gw.hello",
+  "protocol": 1,
+  "gateway_version": "1.0.0",
+  "node_id": "pixel7",
+  "session": "s-8f2a41",
+  "server_time_ms": 1795300000150,
+  "heartbeat_s": 30,
+  "stale_s": 120,
+  "ack_seq": 128,
+  "config_version": 8,
+  "limits": {
+    "max_frame": 65536
+  }
+}

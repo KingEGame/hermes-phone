@@ -44,6 +44,8 @@ export type RootStackParamList = {
   Record: undefined;
   /** T15: Mate presence mirror — always-on status screen. */
   Mate: undefined;
+  /** MP-N5: the desk face, full screen (`hermes-phone://desk`). Opened first when desk mode is on. */
+  Desk: undefined;
 };
 
 export type ScreenProps<K extends keyof RootStackParamList> = NativeStackScreenProps<RootStackParamList, K>;
@@ -59,7 +61,7 @@ export type ScreenProps<K extends keyof RootStackParamList> = NativeStackScreenP
  */
 export type HomeStackParamList = Pick<
   RootStackParamList,
-  'Home' | 'Search' | 'Memory' | 'Projects' | 'Project' | 'GitChanges' | 'Mate'
+  'Home' | 'Search' | 'Memory' | 'Projects' | 'Project' | 'GitChanges' | 'Mate' | 'Desk'
 >;
 
 export type SessionsStackParamList = Pick<RootStackParamList, 'Sessions' | 'Chat' | 'Share' | 'Record'>;

@@ -4,6 +4,10 @@ import { DefaultTheme, NavigationContainer, createNavigationContainerRef } from 
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { BridgeProvider, useBridge } from './src/bridge/BridgeProvider';
+import { NodeProvider } from './src/node/NodeProvider';
+import './src/face/liveFace'; // the face follows the node channel from app start, not from first screen
+import './src/desk/liveDesk'; // the desk's asks and config follow the node channel from app start too
+import { useDeskEnabled } from './src/desk/deskPrefs';
 import { LockGate } from './src/components/LockGate';
 import { RootTabNavigator } from './src/navigation/RootNavigator';
 import { linking } from './src/navigation/linking';
@@ -39,11 +43,13 @@ function ThemedNavigationContainer({ children }: { children: React.ReactNode }) 
 function RootContent() {
   const bridge = useBridge();
   const palette = usePalette();
+  const desk = useDeskEnabled();
   useShareIntake(navigationRef, bridge.ready);
   useQuickIntake(navigationRef, bridge.ready);
   useWakeWord(navigationRef, { enabled: bridge.wakeWord, mirror: bridge.mirror, ready: bridge.ready });
 
-  if (!bridge.ready) {
+  // The Home tab picks its first screen (Desk or Home) from `desk.enabled`, so wait for it too.
+  if (!bridge.ready || !desk.ready) {
     return (
       <View style={[styles.boot, { backgroundColor: palette.bg }]}>
         <ActivityIndicator color={palette.accent} size="large" />
@@ -55,7 +61,7 @@ function RootContent() {
     <ThemedNavigationContainer>
       <StatusBar style={palette.isDark ? 'light' : 'dark'} />
       <LockGate>
-        <RootTabNavigator />
+        <RootTabNavigator deskEnabled={desk.enabled} />
       </LockGate>
     </ThemedNavigationContainer>
   );
@@ -66,7 +72,9 @@ export default function App() {
     <SafeAreaProvider>
       <ThemeProvider>
         <BridgeProvider>
-          <RootContent />
+          <NodeProvider>
+            <RootContent />
+          </NodeProvider>
         </BridgeProvider>
       </ThemeProvider>
     </SafeAreaProvider>

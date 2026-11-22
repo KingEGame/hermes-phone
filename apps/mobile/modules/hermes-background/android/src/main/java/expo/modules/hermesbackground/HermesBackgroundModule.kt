@@ -3,6 +3,10 @@ package expo.modules.hermesbackground
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import android.view.WindowManager
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.WebSocket
@@ -110,8 +114,59 @@ class HermesBackgroundModule : Module() {
       sockets.remove(id)?.close(1000, "closed from app")
     }
 
+    // Mate node (Phase 1): read-only device state, cards with answer buttons. The channel is JS.
+    Function("nodeStatus") {
+      NodeBridge.status(context)
+    }
+
+    Function("nodeStartReason") {
+      NodeBridge.takeStartReason(context)
+    }
+
+    Function("nodeNotify") { key: String, title: String, text: String, options: List<String>, urgent: Boolean, expiresInMs: Double ->
+      NodeBridge.notify(context, key, title, text, options, urgent, expiresInMs.toLong())
+    }
+
+    Function("nodeNotifyCancel") { key: String ->
+      NodeBridge.cancel(context, key)
+    }
+
+    Function("takeNodeAnswers") {
+      NodeBridge.takeAnswers(context)
+    }
+
+    // Desk mode (MP-N5): the window brightness (0..1, or any negative value for the system's own) and the
+    // immersive state (system bars hidden; they come back on a swipe). Only ever called from the desk screen.
+    // Layout is left alone: the app is already drawn edge to edge, so decorFitsSystemWindows is not touched.
+    Function("setDesk") { immersive: Boolean, brightness: Double ->
+      val activity = appContext.currentActivity ?: return@Function
+      activity.runOnUiThread {
+        val window = activity.window
+        val attrs = window.attributes
+        attrs.screenBrightness =
+          if (brightness < 0) WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+          else brightness.toFloat().coerceIn(0f, 1f)
+        window.attributes = attrs
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (immersive) {
+          controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+          controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+          controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+      }
+    }
+
+    OnCreate {
+      NodeBridge.answerListener = { emit("onNodeAnswer", mapOf<String, Any?>()) }
+    }
+
+    OnDestroy {
+      NodeBridge.answerListener = null
+    }
+
     // Single Events(...) call: repeated calls overwrite eventsDefinition (last one wins),
     // and sendEvent() rejects any name not in the final list ("Unsupported event").
-    Events("onSocketOpen", "onSocketMessage", "onSocketClose")
+    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer")
   }
 }

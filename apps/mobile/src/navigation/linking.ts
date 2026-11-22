@@ -52,6 +52,7 @@ export const linking: LinkingOptions<RootTabParamList> = {
           Project: 'project/:slug',
           GitChanges: 'project/:slug/changes',
           Mate: 'mate',
+          Desk: 'desk',
         },
       },
       // Чаты: список сессий и сам чат — `hermes-phone://session/<id>` из уведомления.

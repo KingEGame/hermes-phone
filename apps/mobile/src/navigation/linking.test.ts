@@ -54,7 +54,8 @@ const navSource = readFileSync(
 );
 
 function stackScreens(fn: string): string[] {
-  const start = navSource.indexOf(`function ${fn}()`);
+  // `(` not `()`: a stack may take props (HomeStack takes its first screen for desk mode).
+  const start = navSource.indexOf(`function ${fn}(`);
   assert.ok(start > 0, `${fn} is not in RootNavigator.tsx`);
   const rest = navSource.slice(start);
   const next = rest.indexOf('\nfunction ', 10);

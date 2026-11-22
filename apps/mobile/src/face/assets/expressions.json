@@ -1,0 +1,524 @@
+{
+  "expressions": {
+    "away": {
+      "behaviour": {
+        "blink_s": [
+          4.0,
+          8.0
+        ],
+        "float": 0.15,
+        "gaze": "down",
+        "micro_motion": 0.05
+      },
+      "brows": {
+        "angle": 0.3,
+        "height": -0.5,
+        "offset_y_left": 0.0,
+        "offset_y_right": 0.0
+      },
+      "caption": "Меня нет",
+      "colour": {
+        "hue": 220,
+        "mode": "steady",
+        "saturation": 0.12
+      },
+      "eyes": {
+        "lid_angle": -0.4,
+        "lower_lid": 0.0,
+        "offset_x": -0.04,
+        "offset_y": -0.07,
+        "openness": 0.5,
+        "pupil_size": 0.0,
+        "pupil_x": 0.0,
+        "pupil_y": 0.4,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": -0.1,
+        "offset_x": 0.0,
+        "offset_y": -0.04,
+        "openness": 0.0
+      }
+    },
+    "calm": {
+      "behaviour": {
+        "blink_s": [
+          3.0,
+          6.0
+        ],
+        "float": 0.5,
+        "gaze": "glance",
+        "micro_motion": 0.2
+      },
+      "brows": {
+        "angle": 0.0,
+        "height": 0.0,
+        "offset_y_left": 0.0,
+        "offset_y_right": 0.0
+      },
+      "caption": "",
+      "colour": {
+        "hue": 212,
+        "mode": "steady",
+        "saturation": 0.5
+      },
+      "eyes": {
+        "lid_angle": 0.0,
+        "lower_lid": 0.0,
+        "offset_x": 0.0,
+        "offset_y": 0.0,
+        "openness": 0.8,
+        "pupil_size": 0.5,
+        "pupil_x": 0.0,
+        "pupil_y": 0.0,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": 0.45,
+        "offset_x": 0.0,
+        "offset_y": 0.0,
+        "openness": 0.0
+      }
+    },
+    "focus": {
+      "behaviour": {
+        "blink_s": [
+          12.0,
+          20.0
+        ],
+        "float": 0.0,
+        "gaze": "down",
+        "micro_motion": 0.0
+      },
+      "brows": {
+        "angle": -0.3,
+        "height": -0.2,
+        "offset_y_left": 0.0,
+        "offset_y_right": 0.0
+      },
+      "caption": "Не отвлекать",
+      "colour": {
+        "hue": 215,
+        "mode": "steady",
+        "saturation": 0.28
+      },
+      "eyes": {
+        "lid_angle": 0.0,
+        "lower_lid": 0.25,
+        "offset_x": 0.0,
+        "offset_y": -0.04,
+        "openness": 0.45,
+        "pupil_size": 0.0,
+        "pupil_x": 0.0,
+        "pupil_y": 0.6,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": 0.0,
+        "offset_x": 0.0,
+        "offset_y": 0.0,
+        "openness": 0.0
+      }
+    },
+    "joy": {
+      "behaviour": {
+        "blink_s": [
+          3.0,
+          6.0
+        ],
+        "float": 0.9,
+        "gaze": "center",
+        "micro_motion": 0.3
+      },
+      "brows": {
+        "angle": 0.0,
+        "height": 0.3,
+        "offset_y_left": 0.0,
+        "offset_y_right": 0.0
+      },
+      "caption": "Готово!",
+      "colour": {
+        "hue": 52,
+        "mode": "steady",
+        "saturation": 0.7
+      },
+      "eyes": {
+        "lid_angle": 0.0,
+        "lower_lid": 0.9,
+        "offset_x": 0.0,
+        "offset_y": 0.06,
+        "openness": 0.9,
+        "pupil_size": 0.0,
+        "pupil_x": 0.0,
+        "pupil_y": 0.0,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": 1.0,
+        "offset_x": 0.0,
+        "offset_y": 0.04,
+        "openness": 0.35
+      }
+    },
+    "listening": {
+      "behaviour": {
+        "blink_s": [
+          4.0,
+          6.0
+        ],
+        "float": 0.7,
+        "gaze": "owner",
+        "micro_motion": 0.1
+      },
+      "brows": {
+        "angle": 0.1,
+        "height": 0.45,
+        "offset_y_left": 0.0,
+        "offset_y_right": 0.0
+      },
+      "caption": "Слушаю",
+      "colour": {
+        "hue": 162,
+        "mode": "steady",
+        "saturation": 0.6
+      },
+      "eyes": {
+        "lid_angle": 0.0,
+        "lower_lid": 0.0,
+        "offset_x": 0.0,
+        "offset_y": 0.03,
+        "openness": 1.0,
+        "pupil_size": 0.45,
+        "pupil_x": 0.0,
+        "pupil_y": 0.0,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": 0.2,
+        "offset_x": 0.0,
+        "offset_y": 0.0,
+        "openness": 0.0
+      }
+    },
+    "pensive": {
+      "behaviour": {
+        "blink_s": [
+          5.0,
+          8.0
+        ],
+        "float": 0.4,
+        "gaze": "side",
+        "micro_motion": 0.1
+      },
+      "brows": {
+        "angle": -0.15,
+        "height": 0.15,
+        "offset_y_left": 0.0,
+        "offset_y_right": 0.12
+      },
+      "caption": "Размышляю",
+      "colour": {
+        "hue": 275,
+        "mode": "steady",
+        "saturation": 0.3
+      },
+      "eyes": {
+        "lid_angle": -0.25,
+        "lower_lid": 0.15,
+        "offset_x": 0.08,
+        "offset_y": 0.05,
+        "openness": 0.65,
+        "pupil_size": 0.25,
+        "pupil_x": 0.9,
+        "pupil_y": -0.3,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": 0.0,
+        "offset_x": 0.12,
+        "offset_y": 0.0,
+        "openness": 0.0
+      }
+    },
+    "problem": {
+      "behaviour": {
+        "blink_s": [
+          3.0,
+          5.0
+        ],
+        "float": 0.25,
+        "gaze": "center",
+        "micro_motion": 0.1
+      },
+      "brows": {
+        "angle": 0.75,
+        "height": 0.1,
+        "offset_y_left": 0.0,
+        "offset_y_right": 0.0
+      },
+      "caption": "Нужна помощь",
+      "colour": {
+        "hue": 4,
+        "mode": "steady",
+        "saturation": 0.85
+      },
+      "eyes": {
+        "lid_angle": -0.45,
+        "lower_lid": 0.0,
+        "offset_x": 0.0,
+        "offset_y": -0.03,
+        "openness": 1.0,
+        "pupil_size": 0.25,
+        "pupil_x": 0.0,
+        "pupil_y": 0.1,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": -0.55,
+        "offset_x": 0.0,
+        "offset_y": -0.05,
+        "openness": 0.0
+      }
+    },
+    "search": {
+      "behaviour": {
+        "blink_s": [
+          4.0,
+          6.0
+        ],
+        "float": 0.6,
+        "gaze": "scan",
+        "micro_motion": 0.4
+      },
+      "brows": {
+        "angle": 0.0,
+        "height": 0.35,
+        "offset_y_left": 0.08,
+        "offset_y_right": 0.0
+      },
+      "caption": "Ищу",
+      "colour": {
+        "hue": 195,
+        "mode": "running",
+        "saturation": 0.85
+      },
+      "eyes": {
+        "lid_angle": 0.0,
+        "lower_lid": 0.0,
+        "offset_x": -0.1,
+        "offset_y": 0.0,
+        "openness": 0.9,
+        "pupil_size": 0.35,
+        "pupil_x": 0.0,
+        "pupil_y": -0.1,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": 0.15,
+        "offset_x": -0.1,
+        "offset_y": 0.0,
+        "openness": 0.0
+      }
+    },
+    "sleep": {
+      "behaviour": {
+        "blink_s": [
+          6.0,
+          10.0
+        ],
+        "float": 0.08,
+        "gaze": "down",
+        "micro_motion": 0.0
+      },
+      "brows": {
+        "angle": 0.15,
+        "height": -0.7,
+        "offset_y_left": 0.0,
+        "offset_y_right": 0.0
+      },
+      "caption": "Тихий час",
+      "colour": {
+        "hue": 228,
+        "mode": "steady",
+        "saturation": 0.75
+      },
+      "eyes": {
+        "lid_angle": 0.0,
+        "lower_lid": 0.0,
+        "offset_x": 0.0,
+        "offset_y": -0.12,
+        "openness": 0.0,
+        "pupil_size": 0.0,
+        "pupil_x": 0.0,
+        "pupil_y": 0.0,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": 0.0,
+        "offset_x": 0.0,
+        "offset_y": -0.05,
+        "openness": 0.15
+      }
+    },
+    "speaking": {
+      "behaviour": {
+        "blink_s": [
+          3.0,
+          6.0
+        ],
+        "float": 0.0,
+        "gaze": "owner",
+        "micro_motion": 0.3
+      },
+      "brows": {
+        "angle": 0.0,
+        "height": 0.3,
+        "offset_y_left": 0.0,
+        "offset_y_right": 0.0
+      },
+      "caption": "Говорю",
+      "colour": {
+        "hue": 0,
+        "mode": "steady",
+        "saturation": 0.0
+      },
+      "eyes": {
+        "lid_angle": 0.0,
+        "lower_lid": 0.15,
+        "offset_x": 0.0,
+        "offset_y": 0.0,
+        "openness": 0.95,
+        "pupil_size": 0.4,
+        "pupil_x": 0.0,
+        "pupil_y": 0.0,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": 0.25,
+        "offset_x": 0.0,
+        "offset_y": 0.0,
+        "openness": 0.3
+      }
+    },
+    "surprise": {
+      "behaviour": {
+        "blink_s": [
+          4.0,
+          6.0
+        ],
+        "float": 0.35,
+        "gaze": "center",
+        "micro_motion": 0.2
+      },
+      "brows": {
+        "angle": 0.0,
+        "height": 1.0,
+        "offset_y_left": 0.08,
+        "offset_y_right": 0.08
+      },
+      "caption": "Ого!",
+      "colour": {
+        "hue": 0,
+        "mode": "steady",
+        "saturation": 0.0
+      },
+      "eyes": {
+        "lid_angle": 0.0,
+        "lower_lid": 0.0,
+        "offset_x": 0.0,
+        "offset_y": 0.04,
+        "openness": 1.0,
+        "pupil_size": 0.0,
+        "pupil_x": 0.0,
+        "pupil_y": 0.0,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": 0.0,
+        "offset_x": 0.0,
+        "offset_y": -0.1,
+        "openness": 1.0
+      }
+    },
+    "thinking": {
+      "behaviour": {
+        "blink_s": [
+          3.0,
+          5.0
+        ],
+        "float": 0.5,
+        "gaze": "up_side",
+        "micro_motion": 0.2
+      },
+      "brows": {
+        "angle": -0.25,
+        "height": 0.15,
+        "offset_y_left": 0.0,
+        "offset_y_right": 0.06
+      },
+      "caption": "Думаю",
+      "colour": {
+        "hue": 38,
+        "mode": "pulse",
+        "saturation": 0.85
+      },
+      "eyes": {
+        "lid_angle": 0.2,
+        "lower_lid": 0.0,
+        "offset_x": 0.1,
+        "offset_y": 0.08,
+        "openness": 0.7,
+        "pupil_size": 0.35,
+        "pupil_x": 0.7,
+        "pupil_y": -0.6,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": 0.0,
+        "offset_x": 0.1,
+        "offset_y": 0.0,
+        "openness": 0.18
+      }
+    },
+    "waiting": {
+      "behaviour": {
+        "blink_s": [
+          4.0,
+          6.0
+        ],
+        "float": 0.5,
+        "gaze": "owner",
+        "micro_motion": 0.1
+      },
+      "brows": {
+        "angle": 0.2,
+        "height": 0.65,
+        "offset_y_left": 0.0,
+        "offset_y_right": 0.0
+      },
+      "caption": "Жду ответа",
+      "colour": {
+        "hue": 270,
+        "mode": "pulse",
+        "saturation": 0.6
+      },
+      "eyes": {
+        "lid_angle": -0.15,
+        "lower_lid": 0.0,
+        "offset_x": 0.0,
+        "offset_y": 0.04,
+        "openness": 1.0,
+        "pupil_size": 0.4,
+        "pupil_x": 0.0,
+        "pupil_y": -0.3,
+        "shape": "round"
+      },
+      "mouth": {
+        "curve": -0.1,
+        "offset_x": 0.0,
+        "offset_y": 0.0,
+        "openness": 0.0
+      }
+    }
+  }
+}

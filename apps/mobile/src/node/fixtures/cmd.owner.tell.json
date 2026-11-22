@@ -1,0 +1,14 @@
+{
+  "type": "event",
+  "topic": "cmd.owner.tell",
+  "id": "bus:9901",
+  "ts": 1795300300000,
+  "ref": {
+    "bus_id": 9901
+  },
+  "payload": {
+    "text": "Карточка t_8d200f3a готова.",
+    "urgent": false,
+    "expires_ms": 1795300900000
+  }
+}

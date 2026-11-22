@@ -1,0 +1,18 @@
+{
+  "type": "event",
+  "topic": "cmd.body.express",
+  "id": "bus:9812",
+  "ts": 1795300123400,
+  "ref": {
+    "bus_id": 9812
+  },
+  "payload": {
+    "expression": "thinking",
+    "speaking": false,
+    "intensity": 0.8,
+    "gaze": "up_side",
+    "mouth": "normal",
+    "hold_ms": 29850,
+    "reason": "fact.mate.activity thinking"
+  }
+}
