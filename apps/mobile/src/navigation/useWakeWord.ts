@@ -4,7 +4,7 @@ import type { NavigationContainerRef } from '@react-navigation/native';
 import { HermesSpeech } from '../../modules/hermes-speech';
 import type { MirrorState } from '../bridge/mirror';
 import { matchesWakeWord, wakeTarget } from '../chat/conversation';
-import { micBusy } from '../audio/micLock';
+import { micBusy, nodeMicOn, subscribeMic } from '../audio/micLock';
 import { startWakeListening } from '../speech/wake';
 import type { RootTabParamList } from './types';
 
@@ -50,8 +50,9 @@ export function useWakeWord(
 
     const tick = () => {
       if (!alive) return;
-      // Someone else is speaking or listening right now — try again without touching the mic.
-      if (micBusy()) {
+      // Someone else is speaking or listening right now — try again without touching the mic. The Mate node's desk
+      // microphone counts too: while it listens, this listener is off (MP-N15).
+      if (micBusy() || nodeMicOn()) {
         timer = setTimeout(tick, 2000);
         return;
       }
@@ -82,9 +83,14 @@ export function useWakeWord(
     ];
 
     schedule(600);
+    // The desk microphone opened while a turn was listening: the recognizer must let go of the mic now.
+    const offMic = subscribeMic(() => {
+      if (nodeMicOn()) HermesSpeech.cancel();
+    });
     return () => {
       alive = false;
       if (timer) clearTimeout(timer);
+      offMic();
       offs.forEach((off) => off?.());
       HermesSpeech.cancel();
     };

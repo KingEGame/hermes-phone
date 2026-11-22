@@ -45,6 +45,41 @@ export function verifyDir(dir: string): string[] {
   return problems;
 }
 
+/**
+ * The fixtures of protocol 1.1 (voice spec §2.5–§2.9) the microphone card (MP-N15) needs in the copy. A manifest that
+ * is in sync but lacks these means the copy was taken from a Mate checkout that predates MP-N11.
+ */
+export const VOICE_FIXTURES = [
+  'audio.start',
+  'audio.chunk',
+  'audio.end',
+  'audio.hb',
+  'audio.ctl',
+  'gw.hello.features',
+  'node.hello.av',
+  'node.config.av',
+] as const;
+
+/** Problems with fixture files that are not valid JSON objects (the manifest hash would not notice a consistently bad copy). */
+export function verifyParses(dir: string): string[] {
+  const problems: string[] = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const v: unknown = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) problems.push(`${name}: not a JSON object`);
+    } catch {
+      problems.push(`${name}: not valid JSON`);
+    }
+  }
+  return problems;
+}
+
+/** Required fixtures that are missing from the directory. */
+export function verifyRequired(dir: string, required: readonly string[] = VOICE_FIXTURES): string[] {
+  return required.filter((n) => !existsSync(join(dir, `${n}.json`))).map((n) => `${n}.json: required by the voice card, file missing`);
+}
+
 /** Differences between two manifests (empty = equal lists). */
 export function diffManifests(local: Map<string, string>, mate: Map<string, string>): string[] {
   const out: string[] = [];
@@ -68,7 +103,7 @@ export function findMateManifest(env: Record<string, string | undefined> = proce
 }
 
 function main(): number {
-  const local = verifyDir(HERE);
+  const local = [...verifyDir(HERE), ...verifyParses(HERE), ...verifyRequired(HERE)];
   for (const p of local) console.error(`LOCAL  ${p}`);
   const mate = findMateManifest();
   let cross: string[] = [];

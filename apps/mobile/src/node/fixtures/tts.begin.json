@@ -1,0 +1,22 @@
+{
+  "type": "tts.begin",
+  "utt": "c9f2d0a1e7b44c3a8d5e6f7a8b9c0d1e.0",
+  "corr": "c9f2d0a1e7b44c3a8d5e6f7a8b9c0d1e",
+  "seq": 0,
+  "codec": "pcm_s16le",
+  "rate": 24000,
+  "ch": 1,
+  "samples": 93600,
+  "chunks": 6,
+  "text": "Сейчас сделаю.",
+  "envelope": [
+    0.0,
+    0.12,
+    0.4,
+    0.55,
+    0.31,
+    0.18,
+    0.0
+  ],
+  "t_send_ms": 1795300130060
+}

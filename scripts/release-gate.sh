@@ -17,6 +17,9 @@ if [ -t 1 ]; then G=$'\e[32m'; R=$'\e[31m'; D=$'\e[2m'; B=$'\e[1m'; N=$'\e[0m'; 
 STEPS=(
   # Mobile: tsc --noEmit + node:test suites (bridge client, mirror, format, markdown, lock policy).
   "test:mobile|npm test"
+  # The node microphone's pure Kotlin (gate, chunker, 2 s queue, frame builders) as JUnit on a JVM. Skips (exit 0) on a
+  # machine with no Kotlin compiler / JUnit; Gradle runs the same tests as testDebugUnitTest.
+  "test:kotlin|KOTLIN_JVM_OPTIONAL=1 bash apps/mobile/scripts/kotlin-jvm-test.sh"
   "test:release-scripts|node --test scripts/release-scripts.test.mjs"
   # Server-side transcript mapping (state.db rows -> what the phone renders). stdlib only.
   "test:server-display|python3 server/phone_bridge/display_test.py"

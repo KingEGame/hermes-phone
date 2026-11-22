@@ -151,7 +151,8 @@ describe('channel: silence, "PC offline" and staleness', () => {
     await r.clock.advance(2 * S);
     assert.equal(r.ch.info().kind, 'offline');
     assert.deepEqual(calmReasons(r), ['offline']);
-    assert.deepEqual(r.sensors.stopped, [{ names: ['mic'], why: 'offline' }]);
+    // The sensors were already released by the 65 s rule (§6.2 rule 1); the 120 s mark finds nothing left to stop.
+    assert.deepEqual(r.sensors.stopped, [{ names: ['mic'], why: 'silent' }]);
     assert.equal(r.sockets[0]!.closedByClient, true);
     await r.clock.advance(2 * S);
     assert.equal(r.sockets.length, 2, 'it dials again');

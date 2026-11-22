@@ -17,8 +17,14 @@ interface NativeHermesBackground {
   takeNodeAnswers?(): Array<{ questionId: string; choice: string }>;
   /** Desk mode (optional): window brightness 0..1 (negative = the system's), immersive system bars. */
   setDesk?(immersive: boolean, brightness: number): void;
+  /** Mate node microphone (MP-N15, optional: an APK without it simply has no microphone). */
+  nodeAudioStart?(socketId: number, config: Record<string, unknown>): string;
+  nodeAudioStop?(state: string, reason: string): void;
+  nodeAudioConfig?(config: Record<string, unknown>): void;
+  nodeAudioSetSpeaking?(on: boolean): void;
+  nodeAudioState?(): string;
   addListener(
-    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer',
+    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer' | 'onNodeAudio',
     handler: (body: Record<string, unknown>) => void,
   ): { remove: () => void };
 }
@@ -33,6 +39,12 @@ export interface NativeNodeStatus {
   device?: { model?: string | null; os?: string | null; patch?: string | null };
   sinceBootS?: number;
 }
+
+/** What the native microphone tells JS (`onNodeAudio`). Never audio, never text: states, counts, one number. */
+export type NodeAudioNativeEvent =
+  | { type: 'state'; state: string; reason?: string }
+  | { type: 'dropped'; ms: number }
+  | { type: 'noisy'; gate_duty_10m: number; threshold: number };
 
 const native = requireOptionalNativeModule<NativeHermesBackground>('HermesBackground');
 
@@ -122,6 +134,44 @@ export const HermesBackground = {
   /** Fires when a card button was tapped; call `takeNodeAnswers()` in the handler. */
   onNodeAnswer(handler: () => void): (() => void) | undefined {
     return native?.addListener('onNodeAnswer', () => handler())?.remove;
+  },
+
+  // Mate node microphone (MP-N15). JS decides when (src/node/audio.ts); the samples never pass through JS: the native
+  // side sends the `audio.*` frames on the node socket itself. False/blocked when the APK predates it.
+  nodeAudioAvailable: native?.nodeAudioStart != null,
+  /** `"ok"` (the capture outcome follows as a state event) or `"blocked:<reason>"`. Re-attaches when already running. */
+  nodeAudioStart(socketId: number, config: Record<string, unknown>): string {
+    try {
+      return native?.nodeAudioStart?.(socketId, config) ?? 'blocked:unavailable';
+    } catch (e) {
+      return `blocked:${(e as Error)?.name || 'error'}`;
+    }
+  },
+  /** Release the microphone now. `state` is what `audio.hb` says next: stopped | paused | yielded. */
+  nodeAudioStop(state: 'stopped' | 'paused' | 'yielded', reason: string): void {
+    try {
+      native?.nodeAudioStop?.(state, reason);
+    } catch {
+      /* nothing to release */
+    }
+  },
+  nodeAudioConfig(config: Record<string, unknown>): void {
+    try {
+      native?.nodeAudioConfig?.(config);
+    } catch {
+      /* the next start carries it */
+    }
+  },
+  /** The speaker is playing (MP-N16): the gate gets stricter and `audio.*` frames carry `tts: true`. */
+  nodeAudioSetSpeaking(on: boolean): void {
+    try {
+      native?.nodeAudioSetSpeaking?.(on);
+    } catch {
+      /* no speaker path in this build */
+    }
+  },
+  onNodeAudio(handler: (e: NodeAudioNativeEvent) => void): (() => void) | undefined {
+    return native?.addListener('onNodeAudio', (b) => handler(b as unknown as NodeAudioNativeEvent))?.remove;
   },
 
   // Desk mode (MP-N5). False when the APK predates it: the desk then keeps the software dim only.

@@ -70,7 +70,7 @@ export const EXPRESSIONS = [
 ] as const;
 export type Expression = (typeof EXPRESSIONS)[number];
 
-/** Phase 1 declares exactly these. `mic`, `camera`, `sensors` never appear in a Phase 1 hello (§5). */
+/** The Phase 1 three. A build with the native microphone adds `mic` (`HelloInfo.extraCapabilities`); `camera` and `sensors` are not declared by this card. */
 export const PHASE1_CAPABILITIES = ['face', 'notify', 'status'] as const;
 export const CONSENT_KEYS = ['mic', 'camera', 'sensors'] as const;
 export type ConsentKey = (typeof CONSENT_KEYS)[number];
@@ -78,7 +78,7 @@ export const ASK_CLOSE_REASONS = ['answered', 'expired', 'unknown', 'invalid'] a
 export type AskCloseReason = (typeof ASK_CLOSE_REASONS)[number];
 export const START_REASONS = ['boot', 'update', 'crash_restart', 'user', 'unknown'] as const;
 export type StartReason = (typeof START_REASONS)[number];
-/** Kinds the node may send in Phase 1 (§3.8, §4.2). */
+/** Kinds the node may send (§3.8, §4.2; voice spec §2.2, §2.3, §2.5, §5.1 since 1.1). */
 export const NODE_EVENT_KINDS = [
   'app_started',
   'unlocked',
@@ -88,10 +88,65 @@ export const NODE_EVENT_KINDS = [
   'express_applied',
   'config_rejected',
   'clock_skew',
+  // 1.1
+  'sensor_blocked',
+  'audio_gate_noisy',
+  'audio_dropped',
+  'thermal_pause',
 ] as const;
 
-export const NODE_TO_GW_TYPES = ['node.hello', 'node.config.ack', 'node.config.get', 'ping', 'bye', 'event'] as const;
-export const GW_TO_NODE_TYPES = ['gw.hello', 'node.config', 'pong', 'ack', 'ask.close', 'error', 'event'] as const;
+// ── Voice (protocol 1.1, MP-N15): `audio.*` frames, the microphone's numbers (voice spec §2.5) ─────────
+/** `audio.*` are live frames: no `seq`, no outbox, no ack. Sent only when `gw.hello.features.audio` ≥ 1. */
+export const AUDIO = {
+  CODECS: ['pcm_s16le'],
+  RATE: 16_000,
+  CH: 1,
+  FRAME_MS: 30,
+  FRAME_BYTES: 960,
+  /** Raw bytes per chunk → JSON ≤ 44 KiB, inside the 64 KiB frame limit. */
+  CHUNK_MAX_BYTES: 32_768,
+  /** A steady chunk: 1..16 frames (the steady size is 3 = 90 ms). Only chunk 0 may carry the pre-roll (≤ 34). */
+  CHUNK_MAX_FRAMES: 16,
+  FIRST_CHUNK_MAX_FRAMES: 34,
+  /** Sustained for 5 s, more than this closes the session with 4429. */
+  CHUNKS_PER_S: 15,
+  STREAM_MAX_MS: 120_000,
+  QUEUE_MAX_MS: 2_000,
+  HB_PERIOD_MS: 1_000,
+} as const;
+export const AUDIO_SOURCES = ['voice_communication', 'voice_recognition'] as const;
+export type AudioSource = (typeof AUDIO_SOURCES)[number];
+export const AUDIO_STATES = ['listening', 'paused', 'yielded', 'blocked', 'stopped'] as const;
+export type AudioState = (typeof AUDIO_STATES)[number];
+export const AUDIO_END_REASONS = ['hangover', 'rotate', 'yield', 'stop', 'link'] as const;
+export const AUDIO_CTL_REASONS = ['pc_not_listening', 'quiet_hours', 'consent', 'yield_ack'] as const;
+export const AUDIO_CTL_MIC = ['pause', 'resume'] as const;
+export const SENSOR_NAMES = ['mic', 'camera'] as const;
+/** What this build may declare in `node.hello.capabilities` on top of the Phase 1 three. */
+export const MIC_CAPABILITY = 'mic';
+
+export const NODE_TO_GW_TYPES = [
+  'node.hello',
+  'node.config.ack',
+  'node.config.get',
+  'ping',
+  'bye',
+  'event',
+  'audio.start',
+  'audio.chunk',
+  'audio.end',
+  'audio.hb',
+] as const;
+export const GW_TO_NODE_TYPES = [
+  'gw.hello',
+  'node.config',
+  'pong',
+  'ack',
+  'ask.close',
+  'error',
+  'event',
+  'audio.ctl',
+] as const;
 export const KNOWN_TYPES = [...new Set<string>([...NODE_TO_GW_TYPES, ...GW_TO_NODE_TYPES])].sort();
 export const NODE_TO_GW_TOPICS = ['fact.node.status', 'fact.node.event', 'fact.owner.answer'] as const;
 export const GW_TO_NODE_TOPICS = ['cmd.body.express', 'cmd.pet.speak', 'cmd.owner.ask', 'cmd.owner.tell'] as const;
@@ -168,6 +223,24 @@ export interface NodeConfig {
   diag: { express_ack: boolean };
   charge: { limit_expected_pct: number; warn_temp_c: number };
   thermal: { pause_heavy_above_c: number };
+  /** 1.1 (voice spec §2.9): the microphone. The `presence` group is read by MP-N17, not here. */
+  audio: AudioConfig;
+}
+
+export interface AudioConfig {
+  source: AudioSource;
+  aec: boolean;
+  ns: boolean;
+  agc: boolean;
+  gate_start: number;
+  gate_stop: number;
+  preroll_ms: number;
+  hangover_ms: number;
+  chunk_frames: number;
+  tts_gate: number;
+  tts_min_voiced_ms: number;
+  duck_db: number;
+  volume: number;
 }
 
 export interface StatusPayload {
@@ -191,7 +264,10 @@ export type NodeEventPayload =
   | { kind: 'charge_limit_exceeded'; minutes: number }
   | { kind: 'express_applied'; bus_id: number; applied_ms: number; skew_ms?: number }
   | { kind: 'config_rejected'; keys: string[] }
-  | { kind: 'clock_skew'; skew_ms: number };
+  | { kind: 'clock_skew'; skew_ms: number }
+  | { kind: 'sensor_blocked'; sensor: (typeof SENSOR_NAMES)[number]; reason: string }
+  | { kind: 'audio_dropped'; ms: number }
+  | { kind: 'audio_gate_noisy'; gate_duty_10m?: number; threshold?: number };
 
 // ── Frame types ─────────────────────────────────────────────────────────
 export interface NodeHello {
@@ -221,6 +297,8 @@ export interface GwHello {
   ack_seq: number;
   config_version: number;
   limits: { max_frame: number };
+  /** 1.1: what the gateway can take (voice spec §2.8). A newer node sends no frame an older gateway rejects. */
+  features?: { audio?: number; tts?: number; presence?: number };
 }
 
 export interface ConfigFrame {
@@ -279,6 +357,62 @@ export interface ByeFrame {
   reason?: string;
 }
 
+/** `audio.start` … `audio.hb`: node → gateway, live (voice spec §2.5). Built natively; typed here for tests and tools. */
+export interface AudioStartFrame {
+  type: 'audio.start';
+  stream: string;
+  codec: 'pcm_s16le';
+  rate: 16000;
+  ch: 1;
+  frame_ms: 30;
+  t0_ms: number;
+  preroll_ms: number;
+  src: AudioSource;
+  aec: boolean;
+  tts?: boolean;
+}
+
+export interface AudioChunkFrame {
+  type: 'audio.chunk';
+  stream: string;
+  n: number;
+  t_ms: number;
+  frames: number;
+  vad?: number;
+  tts?: boolean;
+  /** Base64 of `frames` × 960 bytes of s16le PCM. */
+  data: string;
+}
+
+export interface AudioEndFrame {
+  type: 'audio.end';
+  stream: string;
+  n: number;
+  t_end_ms: number;
+  reason: (typeof AUDIO_END_REASONS)[number];
+}
+
+export interface AudioHbFrame {
+  type: 'audio.hb';
+  t_ms: number;
+  state: AudioState;
+  gate: 'open' | 'closed';
+  src?: AudioSource;
+  aec?: boolean;
+  ns?: boolean;
+  level_db?: number;
+  gate_duty_10m?: number;
+  dropped_ms?: number;
+  reason?: string;
+}
+
+/** Gateway → node: pause or resume the microphone (voice spec §2.6). */
+export interface AudioCtlFrame {
+  type: 'audio.ctl';
+  mic: (typeof AUDIO_CTL_MIC)[number];
+  reason?: (typeof AUDIO_CTL_REASONS)[number];
+}
+
 export interface EventFrame<P = Record<string, unknown>> {
   type: 'event';
   topic: string;
@@ -304,6 +438,11 @@ export type Frame =
   | AskCloseFrame
   | ErrorFrame
   | ByeFrame
+  | AudioStartFrame
+  | AudioChunkFrame
+  | AudioEndFrame
+  | AudioHbFrame
+  | AudioCtlFrame
   | EventFrame;
 
 // ── Validation ──────────────────────────────────────────────────────────
@@ -467,6 +606,8 @@ function checkGwHello(f: Obj): void {
   int(f, 'ack_seq', { lo: 0 });
   int(f, 'config_version', { lo: 0 });
   int(obj(f, 'limits')!, 'max_frame', { lo: 1, where: 'limits.' });
+  const features = obj(f, 'features', { required: false });
+  if (features) for (const k of ['audio', 'tts', 'presence']) int(features, k, { lo: 0, required: false, where: 'features.' });
 }
 
 function checkConfig(f: Obj): void {
@@ -606,7 +747,90 @@ function checkEventKind(p: Obj): void {
     num(p, 'minutes', { lo: 0, where: w });
   } else if (kind === 'config_rejected') {
     for (const k of list(p, 'keys', 64, { where: w })!) if (typeof k !== 'string' || k.length === 0 || k.length > 64) fail('payload.keys: items must be short strings');
+  } else if (kind === 'sensor_blocked') {
+    const sensor = str(p, 'sensor', { max: 16, where: w })!;
+    if (!(SENSOR_NAMES as readonly string[]).includes(sensor)) fail('payload.sensor: not one of ' + SENSOR_NAMES.join(','));
+    str(p, 'reason', { max: 64, min: 0, where: w });
+  } else if (kind === 'audio_dropped') {
+    int(p, 'ms', { lo: 0, where: w });
+  } else if (kind === 'audio_gate_noisy') {
+    num(p, 'gate_duty_10m', { lo: 0, hi: 1, required: false, where: w });
+    num(p, 'threshold', { lo: 0, hi: 1, required: false, where: w });
+  } else if (kind === 'thermal_pause') {
+    num(p, 'temp_c', { lo: -50, hi: 150, required: false, where: w });
+    str(p, 'sensor', { max: 16, required: false, where: w });
   }
+}
+
+// ── audio.* (voice spec §2.5), ported from `core/node_protocol.py` ──────────
+/** Size in bytes of a strict base64 string, or null when it is not one (no whitespace, correct padding). */
+export function base64Size(s: string): number | null {
+  if (s.length === 0 || s.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) return null;
+  const pad = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
+  return (s.length / 4) * 3 - pad;
+}
+
+function oneOf(v: string | undefined, allowed: readonly string[], name: string): void {
+  if (v === undefined || !allowed.includes(v)) fail(`${name}: not one of ${allowed.join(',')}`);
+}
+
+function checkAudioStart(f: Obj): void {
+  str(f, 'stream', { max: 64 });
+  oneOf(str(f, 'codec', { max: 16 }), AUDIO.CODECS, 'codec');
+  if (int(f, 'rate') !== AUDIO.RATE) fail(`rate: must be ${AUDIO.RATE}`);
+  if (int(f, 'ch') !== AUDIO.CH) fail(`ch: must be ${AUDIO.CH}`);
+  if (int(f, 'frame_ms') !== AUDIO.FRAME_MS) fail(`frame_ms: must be ${AUDIO.FRAME_MS}`);
+  int(f, 't0_ms', { lo: 0 });
+  int(f, 'preroll_ms', { lo: 0, hi: 5000 });
+  oneOf(str(f, 'src', { max: 24 }), AUDIO_SOURCES, 'src');
+  bool(f, 'aec');
+  bool(f, 'tts', { required: false });
+}
+
+function checkAudioChunk(f: Obj): void {
+  str(f, 'stream', { max: 64 });
+  const n = int(f, 'n', { lo: 0 })!;
+  int(f, 't_ms', { lo: 0 });
+  const frames = int(f, 'frames', { lo: 1, hi: AUDIO.FIRST_CHUNK_MAX_FRAMES })!;
+  if (n > 0 && frames > AUDIO.CHUNK_MAX_FRAMES) fail(`frames: above ${AUDIO.CHUNK_MAX_FRAMES} (only chunk 0 may carry the pre-roll)`);
+  num(f, 'vad', { lo: 0, hi: 1, required: false });
+  bool(f, 'tts', { required: false });
+  const data = f.data;
+  if (typeof data !== 'string') fail('data: must be a base64 string');
+  const size = base64Size(data);
+  if (size === null) fail('data: not base64');
+  if (size > AUDIO.CHUNK_MAX_BYTES) fail(`data: above ${AUDIO.CHUNK_MAX_BYTES} bytes`);
+  if (size % AUDIO.FRAME_BYTES) fail(`data: not a multiple of ${AUDIO.FRAME_BYTES} bytes`);
+  if (size !== frames * AUDIO.FRAME_BYTES) fail('frames: does not match the size of data');
+}
+
+function checkAudioEnd(f: Obj): void {
+  str(f, 'stream', { max: 64 });
+  int(f, 'n', { lo: 0 });
+  int(f, 't_end_ms', { lo: 0 });
+  oneOf(str(f, 'reason', { max: 16 }), AUDIO_END_REASONS, 'reason');
+}
+
+function checkAudioHb(f: Obj): void {
+  int(f, 't_ms', { lo: 0 });
+  const state = str(f, 'state', { max: 16 });
+  oneOf(state, AUDIO_STATES, 'state');
+  oneOf(str(f, 'gate', { max: 8 }), ['open', 'closed'], 'gate');
+  const src = str(f, 'src', { max: 24, required: false });
+  if (src !== undefined) oneOf(src, AUDIO_SOURCES, 'src');
+  bool(f, 'aec', { required: false });
+  bool(f, 'ns', { required: false });
+  num(f, 'level_db', { lo: -200, hi: 20, required: false });
+  num(f, 'gate_duty_10m', { lo: 0, hi: 1, required: false });
+  int(f, 'dropped_ms', { lo: 0, required: false });
+  str(f, 'reason', { max: 64, min: 0, required: state === 'blocked' });
+}
+
+function checkAudioCtl(f: Obj): void {
+  const mic = str(f, 'mic', { max: 8 });
+  oneOf(mic, AUDIO_CTL_MIC, 'mic');
+  const reason = str(f, 'reason', { max: 24, required: mic === 'pause' });
+  if (mic === 'pause') oneOf(reason, AUDIO_CTL_REASONS, 'reason');
 }
 
 const PAYLOAD_CHECKS: Record<string, (p: Obj) => void> = {
@@ -653,6 +877,11 @@ const CHECKS: Record<string, (f: Obj, d?: Direction) => void> = {
   error: checkError,
   bye: (f) => void str(f, 'reason', { max: 64, min: 0, required: false }),
   event: checkEvent,
+  'audio.start': checkAudioStart,
+  'audio.chunk': checkAudioChunk,
+  'audio.end': checkAudioEnd,
+  'audio.hb': checkAudioHb,
+  'audio.ctl': checkAudioCtl,
 };
 
 /**
@@ -721,6 +950,8 @@ export interface HelloInfo {
   configVersion: number;
   outbox: { pending: number; last_seq: number };
   clockMs: number;
+  /** Extra capabilities on top of the Phase 1 three: `mic` only when the native microphone exists in this build. */
+  extraCapabilities?: readonly string[];
 }
 
 export function nodeHello(i: HelloInfo): NodeHello {
@@ -730,7 +961,7 @@ export function nodeHello(i: HelloInfo): NodeHello {
     token: i.token,
     node_id: i.nodeId,
     install_id: i.installId,
-    capabilities: [...PHASE1_CAPABILITIES],
+    capabilities: [...PHASE1_CAPABILITIES, ...(i.extraCapabilities ?? [])],
     config_version: i.configVersion,
     outbox: i.outbox,
     clock_ms: i.clockMs,

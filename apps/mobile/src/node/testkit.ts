@@ -75,6 +75,8 @@ export class FakeSocket implements ChannelSocket {
   onclose: ((code: number, reason: string) => void) | null = null;
   sent: any[] = [];
   closedByClient = false;
+  /** Like the native socket's id: a stable small number per socket. */
+  nativeId?: number;
   constructor(readonly url: string) {}
 
   send(text: string): void {
@@ -186,7 +188,7 @@ export interface Rig {
   frames(type: string): any[];
 }
 
-export async function makeRig(opts: { db?: SqliteTestDb; clock?: FakeClock; token?: string | null; cfg?: MemConfigStore; url?: (n: number) => string | null; useMetaConfig?: boolean } = {}): Promise<Rig> {
+export async function makeRig(opts: { db?: SqliteTestDb; clock?: FakeClock; token?: string | null; cfg?: MemConfigStore; url?: (n: number) => string | null; useMetaConfig?: boolean; sensors?: SensorControl; extraCapabilities?: readonly string[] } = {}): Promise<Rig> {
   const clock = opts.clock ?? new FakeClock();
   const db = opts.db ?? new SqliteTestDb();
   const outbox = await makeOutbox(clock, db);
@@ -210,6 +212,7 @@ export async function makeRig(opts: { db?: SqliteTestDb; clock?: FakeClock; toke
     openSocket: (url) => {
       const s = new FakeSocket(url);
       sockets.push(s);
+      s.nativeId = 100 + sockets.length;
       return s;
     },
     url: opts.url ?? (() => 'wss://pc.local:8098/v1/node'),
@@ -221,7 +224,8 @@ export async function makeRig(opts: { db?: SqliteTestDb; clock?: FakeClock; toke
     config: opts.useMetaConfig ? metaConfigStore(outbox) : cfg,
     events,
     device: { appVersion: '0.15.0', build: 215, display: { w: 2400, h: 1080, density: 420, fps_max: 90 } },
-    sensors: control,
+    sensors: opts.sensors ?? control,
+    extraCapabilities: opts.extraCapabilities,
     log: (l) => logs.push(l),
   };
   const logs: string[] = [];

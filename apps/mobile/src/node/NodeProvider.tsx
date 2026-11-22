@@ -22,13 +22,16 @@ import { addressKind } from '../bridge/network';
 import { loadHub } from '../bridge/pairing';
 import { deviceKV } from '../bridge/pairing.device';
 import { liveDesk } from '../desk/liveDesk';
+import { micBusy, setNodeMic, subscribeMic } from '../audio/micLock';
+import { NodeAudioController } from './audio';
+import { nativeAudio } from './audio.device';
 import { NodeChannel, systemClock, type AnswerResult } from './channel';
 import { metaConfigStore } from './configCache';
 import { nodeEvents, type LinkInfo } from './events';
 import { NodeNotifyHost } from './NodeNotifyHost';
-import { NodeOutbox, TOPIC_STATUS } from './outbox';
+import { NodeOutbox, TOPIC_EVENT, TOPIC_STATUS } from './outbox';
 import { openNodeDb } from './outbox.device';
-import { isNodeId, nodeUrl, type StatusPayload } from './protocol';
+import { isNodeId, nodeUrl, MIC_CAPABILITY, type StatusPayload } from './protocol';
 import { openNodeSocket } from './socket';
 import { StatusReporter, parseStartReason, type NativeSnapshot, type StatusInput } from './status';
 import { EMPTY_CARDS, cardTitle, notifyKey, reduceCards, uiState, type CardAction, type CardState, type NodeUiState } from './view';
@@ -122,7 +125,25 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
 
       const startReason = parseStartReason(HermesBackground.nodeStartReason());
       const build = Constants.expoConfig?.android?.versionCode ?? 0;
-      const channel = new NodeChannel({
+      // The desk microphone's brain (MP-N15): WHEN the native microphone may run. Absent in an APK without the native part.
+      const audio: NodeAudioController | null = nativeAudio.available
+        ? new NodeAudioController({
+            native: nativeAudio,
+            clock: systemClock,
+            config: () => channel.getConfig(),
+            socketId: () => channel.nativeSocketId(),
+            appActive: () => AppState.currentState === 'active',
+            micBusy,
+            minutesNow: () => {
+              const d = new Date();
+              return d.getHours() * 60 + d.getMinutes();
+            },
+            emitEvent: (payload) => void channel.emit(TOPIC_EVENT, payload),
+            onChange: () => reporter.poke(),
+            setNodeMic,
+          })
+        : null;
+      const channel: NodeChannel = new NodeChannel({
         nodeId,
         clock: systemClock,
         events: nodeEvents,
@@ -130,6 +151,10 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         outbox,
         config: metaConfigStore(outbox),
         device: { appVersion: appVersion(), build, display: screenInfo() },
+        // `mic` is declared only by a build that has the native microphone; the gateway still answers NOT_ENABLED
+        // until the owner's consent is in the config (§2.8).
+        extraCapabilities: audio ? [MIC_CAPABILITY] : [],
+        sensors: audio?.sensors,
         // The best address first (what the bridge socket uses), then the PC's other known ones, two tries each.
         url: (attempt) => {
           const b = bridgeRef.current;
@@ -167,7 +192,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
             dimReason: desk ? desk.reason : null,
             face,
             outbox: { pending: stats.pending, oldestAgeS: stats.oldestAgeS },
-            sensorsOn: { mic: false, camera: false, sensors: false }, // Phase 1 has no sensors
+            sensorsOn: { mic: audio?.listening() ?? false, camera: false, sensors: false }, // true only in `audio.hb listening` (§6.2 rule 8)
           };
         },
       });
@@ -194,7 +219,13 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       const offLink = nodeEvents.link.on((l) => {
         setLink(l);
         if (l.kind === 'live') reporter.poke();
+        audio?.onLink(l);
       });
+      const offConfig = nodeEvents.config.on((c) => audio?.onConfig(c.previous, c.config));
+      const offCtl = nodeEvents.audio.on((e) => audio?.onCtl(e));
+      const offMic = subscribeMic(() => audio?.onMicChange());
+      // Quiet hours begin and end on the clock, not on an event: one cheap look per second.
+      const audioTick = audio ? setInterval(() => audio.tick(), 1000) : null;
       const offNotify = nodeEvents.notify.on((e) => {
         dispatchCards(e);
         if (e.type === 'tell') {
@@ -218,6 +249,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       });
       const offAnswer = HermesBackground.onNodeAnswer(drain);
       const offApp = AppState.addEventListener('change', (st) => {
+        audio?.onApp(st === 'active'); // a resume is the one moment a refused microphone start may be tried again
         if (st === 'active') {
           // The in-app cards are in front now: drop the shade copies, then catch up.
           for (const q of openAsks.keys()) HermesBackground.nodeNotifyCancel(q);
@@ -242,10 +274,16 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       // The desk reads the config the channel holds (the cache included: a restart does not re-push it).
       liveDesk.setConfig(channel.getConfig());
       reporter.start();
+      audio?.start();
       drain();
 
       teardown = () => {
         offLink();
+        offConfig();
+        offCtl();
+        offMic();
+        if (audioTick) clearInterval(audioTick);
+        audio?.dispose(); // switching the node off releases the microphone with it
         offNotify();
         offAnswer?.();
         offApp.remove();

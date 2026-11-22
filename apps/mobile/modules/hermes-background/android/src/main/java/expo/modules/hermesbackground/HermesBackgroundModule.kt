@@ -85,6 +85,7 @@ class HermesBackgroundModule : Module() {
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
           sockets.remove(id)
+          NodeAudio.onSocketClosed(id) // the microphone's uplink dies with its socket (nothing is replayed)
           emit("onSocketClose", mapOf<String, Any?>(
             "id" to id,
             "code" to code,
@@ -94,6 +95,7 @@ class HermesBackgroundModule : Module() {
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
           sockets.remove(id)
+          NodeAudio.onSocketClosed(id)
           emit("onSocketClose", mapOf<String, Any?>(
             "id" to id,
             "code" to 1006,
@@ -112,6 +114,39 @@ class HermesBackgroundModule : Module() {
 
     Function("closeSocket") { id: Int ->
       sockets.remove(id)?.close(1000, "closed from app")
+      NodeAudio.onSocketClosed(id)
+    }
+
+    // Mate node microphone (MP-N15). JS decides WHEN (visible desk activity, consent, quiet hours, yield) and calls
+    // these; the audio itself never passes through JS — NodeAudio sends the `audio.*` frames on the node socket.
+    // `nodeAudioStart` returns "ok" or "blocked:<reason>"; the capture outcome arrives as an `onNodeAudio` event.
+    Function("nodeAudioStart") { socketId: Int, config: Map<String, Any?> ->
+      val ws = sockets[socketId] ?: return@Function "blocked:no_socket"
+      NodeAudio.start(
+        context,
+        socketId,
+        object : NodeAudio.Uplink {
+          override fun send(text: String): Boolean = ws.send(text)
+          override fun queuedBytes(): Long = ws.queueSize()
+        },
+        AudioConfig.fromMap(config),
+      )
+    }
+
+    Function("nodeAudioStop") { state: String, reason: String ->
+      NodeAudio.stop(if (state == "paused" || state == "yielded") state else "stopped", reason)
+    }
+
+    Function("nodeAudioConfig") { config: Map<String, Any?> ->
+      NodeAudio.updateConfig(AudioConfig.fromMap(config))
+    }
+
+    Function("nodeAudioSetSpeaking") { on: Boolean ->
+      NodeAudio.setSpeaking(on)
+    }
+
+    Function("nodeAudioState") {
+      NodeAudio.state
     }
 
     // Mate node (Phase 1): read-only device state, cards with answer buttons. The channel is JS.
@@ -159,14 +194,18 @@ class HermesBackgroundModule : Module() {
 
     OnCreate {
       NodeBridge.answerListener = { emit("onNodeAnswer", mapOf<String, Any?>()) }
+      NodeAudio.onEvent = { emit("onNodeAudio", it) }
     }
 
     OnDestroy {
       NodeBridge.answerListener = null
+      // A reloaded or destroyed JS runtime cannot supervise the microphone any more: it is released (fail closed).
+      NodeAudio.onEvent = null
+      NodeAudio.stop("stopped", "module_destroyed")
     }
 
     // Single Events(...) call: repeated calls overwrite eventsDefinition (last one wins),
     // and sendEvent() rejects any name not in the final list ("Unsupported event").
-    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer")
+    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer", "onNodeAudio")
   }
 }

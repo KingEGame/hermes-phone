@@ -5,7 +5,7 @@
  * previous value for that key and lands in `rejected` (dotted path), an unknown key is ignored. Nothing is
  * stored until the caller persists the finished object.
  */
-import { CONSENT_KEYS, isQuietHours, type NodeConfig } from './protocol';
+import { AUDIO, AUDIO_SOURCES, CONSENT_KEYS, isQuietHours, type NodeConfig } from './protocol';
 import type { NodeOutbox } from './outbox';
 
 export function defaultNodeConfig(): NodeConfig {
@@ -25,6 +25,21 @@ export function defaultNodeConfig(): NodeConfig {
     diag: { express_ack: false },
     charge: { limit_expected_pct: 80, warn_temp_c: 38 },
     thermal: { pause_heavy_above_c: 40 },
+    audio: {
+      source: 'voice_communication',
+      aec: true,
+      ns: true,
+      agc: false,
+      gate_start: 0.35,
+      gate_stop: 0.25,
+      preroll_ms: 480,
+      hangover_ms: 2100,
+      chunk_frames: 3,
+      tts_gate: 0.6,
+      tts_min_voiced_ms: 150,
+      duck_db: -12,
+      volume: 0.7,
+    },
   };
 }
 
@@ -38,6 +53,10 @@ const integer =
   (lo: number, hi: number): Check =>
   (v) =>
     typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
+const oneOf =
+  (allowed: readonly string[]): Check =>
+  (v) =>
+    typeof v === 'string' && allowed.includes(v);
 
 /** group → key → validator. The ranges are the ones the gateway validates with (`node_protocol.py`). */
 const SCHEMA: Record<string, Record<string, Check>> = {
@@ -54,6 +73,21 @@ const SCHEMA: Record<string, Record<string, Check>> = {
   diag: { express_ack: boolean },
   charge: { limit_expected_pct: range(0, 100), warn_temp_c: range(0, 100) },
   thermal: { pause_heavy_above_c: range(0, 100) },
+  audio: {
+    source: oneOf(AUDIO_SOURCES),
+    aec: boolean,
+    ns: boolean,
+    agc: boolean,
+    gate_start: range(0, 1),
+    gate_stop: range(0, 1),
+    preroll_ms: integer(0, 5000),
+    hangover_ms: integer(0, 10000),
+    chunk_frames: integer(1, AUDIO.CHUNK_MAX_FRAMES),
+    tts_gate: range(0, 1),
+    tts_min_voiced_ms: integer(0, 2000),
+    duck_db: range(-60, 0),
+    volume: range(0, 1),
+  },
 };
 
 export interface ApplyResult {

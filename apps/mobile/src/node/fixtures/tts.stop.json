@@ -1,0 +1,5 @@
+{
+  "type": "tts.stop",
+  "utt": "*",
+  "reason": "barge_in"
+}
