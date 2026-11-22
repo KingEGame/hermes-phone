@@ -40,6 +40,14 @@ export function defaultNodeConfig(): NodeConfig {
       duck_db: -12,
       volume: 0.7,
     },
+    presence: {
+      period_present_s: 30,
+      period_absent_s: 10,
+      burst_frames: 5,
+      pose_every: 3,
+      pause_above_c: 40,
+      resume_below_c: 38,
+    },
   };
 }
 
@@ -87,6 +95,15 @@ const SCHEMA: Record<string, Record<string, Check>> = {
     tts_min_voiced_ms: integer(0, 2000),
     duck_db: range(-60, 0),
     volume: range(0, 1),
+  },
+  // The gateway's ranges (`node_protocol.py` config.presence.*).
+  presence: {
+    period_present_s: integer(1, 3600),
+    period_absent_s: integer(1, 3600),
+    burst_frames: integer(1, 30),
+    pose_every: integer(1, 100),
+    pause_above_c: range(0, 100),
+    resume_below_c: range(0, 100),
   },
 };
 

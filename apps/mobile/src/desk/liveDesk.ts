@@ -54,6 +54,15 @@ export class LiveDesk {
     this.screen.wake(nowMs);
   }
 
+  /**
+   * The node's presence camera gave a verdict (MP-N17): `false → true` wakes the screen (never in quiet hours).
+   * Returns whether it did. `nowMs` is injectable for tests.
+   */
+  onPresence(present: boolean | null, nowMs: number = Date.now()): boolean {
+    const quiet = isQuietAt(this.config.quiet_hours, minutesOfDay(nowMs));
+    return this.screen.presence(present, nowMs, quiet);
+  }
+
   /** The desk left the screen: no view, no status override. */
   stop(): void {
     this.view = null;

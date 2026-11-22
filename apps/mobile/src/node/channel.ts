@@ -36,8 +36,10 @@ import {
   configGetFrame,
   eventFrame,
   nodeHello,
+  nodeLiveId,
   parseGatewayFrame,
   pingFrame,
+  presenceLiveFrame,
   type AskCloseReason,
   type AskPayload,
   type ConfigFrame,
@@ -50,6 +52,7 @@ import {
   type NodeEventPayload,
   type PetSpeakPayload,
   type PongFrame,
+  type PresencePayload,
   type TellPayload,
 } from './protocol';
 
@@ -196,6 +199,8 @@ export class NodeChannel {
   private answered = new Set<string>();
 
   private sentSeq = 0;
+  /** The number in the id of the next live frame (not a protocol `seq`: live frames have none). */
+  private liveSeq = 0;
   private replayUpTo = 0;
   private flushChain: Promise<void> = Promise.resolve();
   private inbox: Promise<void> = Promise.resolve();
@@ -332,6 +337,18 @@ export class NodeChannel {
     const row = await this.deps.outbox.append(topic, payload, this.clock.now());
     if (row) void this.flush();
     else this.log(`outbox refused ${topic}`);
+  }
+
+  /**
+   * One live presence frame (voice spec §5.2): no outbox, no ack, no replay, the latest wins — a stale label is worse
+   * than none. False when it cannot go out now (link not live, or the gateway does not list `features.presence`).
+   */
+  sendPresence(payload: PresencePayload): boolean {
+    if (this.kind !== 'live' || !this.sock || !this.handshaken) return false;
+    if ((this.features?.presence ?? 0) < 1) return false;
+    this.liveSeq += 1;
+    this.send(presenceLiveFrame(nodeLiveId(this.deps.outbox.installId(), this.liveSeq), this.clock.now(), payload));
+    return true;
   }
 
   /** The owner tapped an option (card or notification): writes the answer to the outbox, closes the card. */

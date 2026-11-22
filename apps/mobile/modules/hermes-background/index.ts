@@ -28,8 +28,13 @@ interface NativeHermesBackground {
   nodeSpeakerStop?(reason: string): void;
   /** Level of the last ~30 ms of the node microphone, dBFS (power); -120 when it is not listening. */
   nodeAudioLevel?(): number;
+  /** Mate node presence camera (MP-N17, optional). JS decides when; a burst answers with labels (`onNodePresence`). */
+  nodePresenceStart?(): string;
+  nodePresenceStop?(reason: string): void;
+  nodePresenceBurst?(id: number, request: Record<string, unknown>): string;
+  nodePresenceState?(): string;
   addListener(
-    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer' | 'onNodeAudio' | 'onNodeTts' | 'onNodeFrame',
+    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer' | 'onNodeAudio' | 'onNodeTts' | 'onNodeFrame' | 'onNodePresence',
     handler: (body: Record<string, unknown>) => void,
   ): { remove: () => void };
 }
@@ -61,6 +66,26 @@ export type NodeTtsNativeEvent =
   | { type: 'started'; utt: string; corr: string; seq: number; startedMs: number; envelope: number[] }
   | { type: 'ended'; utt: string; corr: string; state: 'done' | 'stopped' | 'failed'; playedMs: number; reason: string }
   | { type: 'duck'; on: boolean };
+
+/**
+ * What the native presence camera tells JS (`onNodePresence`, MP-N17): the service's state, whether the camera is open
+ * (only during a burst), and one burst's LABELS. Never an image, never pixels: numbers and short strings.
+ */
+export type NodePresenceNativeEvent =
+  | { type: 'state'; state: 'stopped' | 'starting' | 'ready' | 'blocked'; reason?: string }
+  | { type: 'camera'; open: boolean }
+  | {
+      type: 'burst';
+      id: number;
+      present: boolean | null;
+      posture: 'upright' | 'leaning' | 'hunched' | null;
+      confidence: number;
+      upright_deg: number | null;
+      frames: number;
+      burst_ms: number;
+      stage: string;
+      reason: string;
+    };
 
 const native = requireOptionalNativeModule<NativeHermesBackground>('HermesBackground');
 
@@ -224,6 +249,37 @@ export const HermesBackground = {
     } catch {
       return -120;
     }
+  },
+
+  // Mate node presence camera (MP-N17). JS decides when (src/node/presence.ts); a burst answers with labels only, as an
+  // `onNodePresence` event. False/blocked when the APK predates it (the node then does not declare `camera`).
+  nodePresenceAvailable: native?.nodePresenceStart != null,
+  /** Start the camera service (the notice «Mate: камера»): `"ok"` or `"blocked:<reason>"`. Only from the visible desk activity. */
+  nodePresenceStart(): string {
+    try {
+      return native?.nodePresenceStart?.() ?? 'blocked:unavailable';
+    } catch (e) {
+      return `blocked:${(e as Error)?.name || 'error'}`;
+    }
+  },
+  /** Release the camera now (aborts a burst in flight). */
+  nodePresenceStop(reason: string): void {
+    try {
+      native?.nodePresenceStop?.(reason);
+    } catch {
+      /* nothing to release */
+    }
+  },
+  /** One burst: `"ok"` (labels follow as an event), `"busy"` or `"blocked:<reason>"`. */
+  nodePresenceBurst(id: number, request: { frames: number; posture: boolean }): string {
+    try {
+      return native?.nodePresenceBurst?.(id, { ...request }) ?? 'blocked:unavailable';
+    } catch (e) {
+      return `blocked:${(e as Error)?.name || 'error'}`;
+    }
+  },
+  onNodePresence(handler: (e: NodePresenceNativeEvent) => void): (() => void) | undefined {
+    return native?.addListener('onNodePresence', (b) => handler(b as unknown as NodePresenceNativeEvent))?.remove;
   },
 
   // Desk mode (MP-N5). False when the APK predates it: the desk then keeps the software dim only.

@@ -860,14 +860,16 @@ describe('boundaries of this card', () => {
   const moduleKt = walk(join(MOBILE, 'modules', 'hermes-background'), (p) => p.endsWith('.kt') || p.endsWith('AndroidManifest.xml'));
   const nodeSensorFiles = [join(MOBILE, 'plugins', 'with-node-sensors.js'), join(HERE, 'audio.ts'), join(HERE, 'audio.device.ts')];
 
-  it('has no camera code: no camera API in the module, the plugin or the microphone brain', () => {
+  it('has no camera code outside the presence package: no camera API in the rest of the module, the plugin or the microphone brain', () => {
     assert.ok(moduleKt.length >= 8);
-    for (const f of [...moduleKt, ...nodeSensorFiles]) {
-      // the plugin may only NAME the camera service it will declare once MP-N17 adds its class
+    // MP-N17 owns the camera: its native files are `NodePresence*.kt` (guarded by `presence.privacy.test.ts`).
+    const rest = moduleKt.filter((f) => !/NodePresence/.test(f.split('/').at(-1)!));
+    for (const f of [...rest, ...nodeSensorFiles]) {
+      // the plugin may only NAME the camera service it declares
       const text = readFileSync(f, 'utf8').replace(/FOREGROUND_SERVICE_CAMERA|PRESENCE_SERVICE|NodePresenceService/g, '');
       assert.ok(!CAMERA.test(text), `${relative(MOBILE, f)} mentions a camera API`);
     }
-    assert.ok(!moduleKt.some((f) => f.endsWith('NodePresenceService.kt')), 'the presence service is MP-N17');
+    assert.ok(moduleKt.some((f) => f.endsWith('NodePresenceService.kt')), 'the presence service is MP-N17');
   });
 
   it('no receiver, boot hook or notification action can start the microphone: only the module does', () => {

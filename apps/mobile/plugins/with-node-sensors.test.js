@@ -78,6 +78,10 @@ describe('node sensors plugin', () => {
     assert.ok(perms(m).includes('android.permission.FOREGROUND_SERVICE_CAMERA'));
   });
 
+  it('the presence service class is in the module now, so a prebuild declares it (and its permission)', () => {
+    assert.equal(plugin.presenceServiceExists(), true);
+  });
+
   it('adds no receiver, no boot action and no boot permission: sensors never start from a receiver', () => {
     const m = addNodeSensors(manifest(), { presence: true });
     const app = m.manifest.application[0];

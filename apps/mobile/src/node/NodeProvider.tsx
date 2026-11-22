@@ -26,6 +26,8 @@ import { micBusy, setNodeMic, subscribeMic } from '../audio/micLock';
 import { liveFace } from '../face/liveFace';
 import { NodeAudioController } from './audio';
 import { nativeAudio } from './audio.device';
+import { NodePresenceController, mergeSensors, thermalLevel } from './presence';
+import { nativePresence } from './presence.device';
 import { NodeChannel, systemClock, type AnswerResult } from './channel';
 import { metaConfigStore } from './configCache';
 import { nodeEvents, type LinkInfo } from './events';
@@ -33,7 +35,7 @@ import { liveIndicators } from './liveIndicators';
 import { NodeNotifyHost } from './NodeNotifyHost';
 import { NodeOutbox, TOPIC_EVENT, TOPIC_STATUS } from './outbox';
 import { openNodeDb } from './outbox.device';
-import { isNodeId, nodeUrl, MIC_CAPABILITY, SPEAKER_CAPABILITY, type StatusPayload } from './protocol';
+import { isNodeId, nodeUrl, CAMERA_CAPABILITY, MIC_CAPABILITY, SPEAKER_CAPABILITY, type StatusPayload } from './protocol';
 import { openNodeSocket } from './socket';
 import { nativeSpeaker } from './tts.device';
 import { NodeSpeakerBridge } from './tts';
@@ -156,6 +158,31 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         const i = audio?.indicator();
         liveIndicators.setMic({ present: audio !== null, state: i?.state ?? 'stopped', why: i?.why ?? null, gate: i?.gate ?? false });
       };
+      // The presence camera's brain (MP-N17): WHEN a front-camera burst may run, and the label frame after it. The camera and
+      // the models are native and answer with labels only. Absent in an APK without the native part.
+      const presence: NodePresenceController | null = nativePresence.available
+        ? new NodePresenceController({
+            native: nativePresence,
+            clock: systemClock,
+            config: () => channel.getConfig(),
+            appActive: () => AppState.currentState === 'active',
+            minutesNow: () => {
+              const d = new Date();
+              return d.getHours() * 60 + d.getMinutes();
+            },
+            heat: () => {
+              const s = HermesBackground.nodeStatus();
+              return { tempC: s?.battery?.tempC ?? null, status: thermalLevel(s?.thermalStatus) };
+            },
+            sendPresence: (payload) => channel.sendPresence(payload),
+            emitEvent: (payload) => void channel.emit(TOPIC_EVENT, payload),
+            onChange: (_state, view) => {
+              reporter.poke();
+              liveIndicators.setCamera(view);
+            },
+            onResult: (present) => liveDesk.onPresence(present), // someone sat down: wake the desk screen, locally
+          })
+        : null;
       // The node speaker (MP-N16): plays `tts.*` natively; JS only hears when a sentence became audible and keeps the
       // channel's "the PC is talking" clock honest for frames that never reach it.
       const speaker: NodeSpeakerBridge | null = nativeSpeaker.available
@@ -174,10 +201,11 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         outbox,
         config: metaConfigStore(outbox),
         device: { appVersion: appVersion(), build, display: screenInfo() },
-        // `mic` / `speaker` are declared only by a build that has the native part; the gateway still answers NOT_ENABLED
-        // for the microphone until the owner's consent is in the config (§2.8). The speaker needs no consent (§6.1).
-        extraCapabilities: [...(audio ? [MIC_CAPABILITY] : []), ...(speaker ? [SPEAKER_CAPABILITY] : [])],
-        sensors: audio?.sensors,
+        // `mic` / `speaker` / `camera` are declared only by a build that has the native part; the gateway still answers
+        // NOT_ENABLED for the microphone and the camera until the owner's consent is in the config (§2.8). The speaker needs
+        // no consent (§6.1).
+        extraCapabilities: [...(audio ? [MIC_CAPABILITY] : []), ...(speaker ? [SPEAKER_CAPABILITY] : []), ...(presence ? [CAMERA_CAPABILITY] : [])],
+        sensors: mergeSensors(audio?.sensors, presence?.sensors),
         // The best address first (what the bridge socket uses), then the PC's other known ones, two tries each.
         url: (attempt) => {
           const b = bridgeRef.current;
@@ -215,7 +243,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
             dimReason: desk ? desk.reason : null,
             face,
             outbox: { pending: stats.pending, oldestAgeS: stats.oldestAgeS },
-            sensorsOn: { mic: audio?.listening() ?? false, camera: false, sensors: false }, // true only in `audio.hb listening` (§6.2 rule 8)
+            sensorsOn: { mic: audio?.listening() ?? false, camera: presence?.cameraOpen() ?? false, sensors: false }, // true only in `audio.hb listening` / while a burst has the camera open (§6.2 rule 8)
           };
         },
       });
@@ -243,9 +271,11 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         setLink(l);
         if (l.kind === 'live') reporter.poke();
         audio?.onLink(l);
+        presence?.onLink(l);
       });
       const offConfig = nodeEvents.config.on((c) => {
         audio?.onConfig(c.previous, c.config);
+        presence?.onConfig(c.previous, c.config);
         speaker?.onConfig(c.config);
         pushMicIndicator();
       });
@@ -264,6 +294,8 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
             pushMicIndicator();
           }, 1000)
         : null;
+      // Bursts are due, quiet hours and heat change on the clock too: the same one look per second.
+      const presenceTick = presence ? setInterval(() => presence.tick(), 1000) : null;
       // The listening meter of the face follows the LOCAL microphone level (no round trip to the PC, §6.3): ten looks a
       // second, and only while the face is in `listening` (the native call is skipped otherwise).
       const meterTick = audio
@@ -296,6 +328,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       const offAnswer = HermesBackground.onNodeAnswer(drain);
       const offApp = AppState.addEventListener('change', (st) => {
         audio?.onApp(st === 'active'); // a resume is the one moment a refused microphone start may be tried again
+        presence?.onApp(st === 'active'); // ... and the camera's
         if (st === 'active') {
           // The in-app cards are in front now: drop the shade copies, then catch up.
           for (const q of openAsks.keys()) HermesBackground.nodeNotifyCancel(q);
@@ -321,6 +354,8 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       liveDesk.setConfig(channel.getConfig());
       reporter.start();
       audio?.start();
+      presence?.start();
+      if (presence) liveIndicators.setCamera(presence.view());
       speaker?.start();
       pushMicIndicator();
       drain();
@@ -332,7 +367,9 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         offMic();
         if (audioTick) clearInterval(audioTick);
         if (meterTick) clearInterval(meterTick);
+        if (presenceTick) clearInterval(presenceTick);
         audio?.dispose(); // switching the node off releases the microphone with it
+        presence?.dispose(); // ... and the camera
         speaker?.dispose(); // ... and silences the speaker
         liveIndicators.reset(); // no glyph for a node that is off
         offNotify();

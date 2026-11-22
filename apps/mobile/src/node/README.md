@@ -14,14 +14,16 @@ Spec: Mate repo `docs/superpowers/specs/2026-11-21-mate-node-protocol.md` (§2�
 | `events.ts` | emitters for the other layers: `nodeEvents.face` (MP-N4 subscribes here), `.notify`, `.link`, `.config`, `.audio` (`audio.ctl`), `.tts` (the speaker: started + envelope, ended, duck) |
 | `tts.ts`, `tts.device.ts` | `NodeSpeakerBridge`: native speaker events → `nodeEvents.tts`, native-only frames → `channel.touch()`, the audio config → the speaker |
 | `indicators.ts`, `liveIndicators.ts` | the §6.3 indicator table as a pure function, and the state the face's strip reads once per frame |
+| `presence.ts`, `presence.device.ts` | `NodePresenceController` (when a camera burst may run, heat, tempo, the label frame) and its native binding — see "Presence" |
+| `presence-golden/` | the PC's posture-geometry golden vectors (`presence_geometry.json`), written by the Mate script `scripts/presence_export_for_node.py` |
 | `view.ts` | pure helpers for Settings and the in-app cards |
 | `socket.ts` | native OkHttp socket (bundled root CA) that hands the close CODE to the channel |
 | `NodeProvider.tsx`, `NodeNotifyHost.tsx`, `NodeSettingsCard.tsx` | React wiring, cards, the Settings «Mate node» card |
 | `fixtures/` | copy of the Mate repo's `tests/fixtures/node_protocol/` + `check-fixtures.ts` |
 
-Rules this layer keeps: consent flags fail closed (default false, every stop path releases the sensor); the only sensor
-code is the microphone (MP-N15, below) — no camera yet (MP-N17); a token is never logged and never shown; message and
-audio content is never logged.
+Rules this layer keeps: consent flags fail closed (default false, every stop path releases the sensor); the sensor code is the
+microphone (MP-N15), the speaker (MP-N16) and the presence camera (MP-N17), all below; a token is never logged and never shown;
+message, audio and image content is never logged and no image is ever stored.
 
 ## The microphone (MP-N15, protocol 1.1)
 
@@ -85,15 +87,64 @@ The PC speaks; the phone plays. `tts.begin|chunk|end|stop` (24 kHz PCM16 in JSON
   (`audio.volume`); the system call volume is left to the owner. Other audio on the phone is affected while a reply plays (§4.3).
 * Nothing is written to disk; sentence text and audio are never logged, and the `text` of `tts.begin` is dropped by the parser.
 
+## Presence (MP-N17, protocol 1.1)
+
+The phone looks at the desk with the front camera in short **bursts** and tells the PC three things: is someone there, how
+are they sitting, how sure are we. `presence.ts` (`NodePresenceController`) decides WHEN a burst may run; native
+(`NodePresence.kt`, `NodePresenceCore.kt`, `NodePresenceService.kt`) opens the camera, runs the models and answers with
+**labels**. `presence.device.ts` binds the native module. Frames never leave the phone: there is no code that could write,
+encode or send one (acceptance P3, below).
+
+    JS (presence.ts)                      native (NodePresence.kt)                          PC
+    tick every 1 s ─ due? ─ burst(id,{frames,posture}) ─▶ CameraX ImageAnalysis, 320×240, ≤ 5 fps, KEEP_ONLY_LATEST
+                                           per frame: BlazeFace short range ─ face? present
+                                                       no face (or a posture burst): Pose Landmarker lite ─ shoulders ≥ 0.5 → present
+                                           close the camera ◀ 5 frames or 4 s
+    ◀─ onNodePresence {camera open/closed}, {burst: labels} ─┘
+    channel.sendPresence(labels) ─ live frame `fact.presence.node` (no seq, no outbox, no ack, ≤ 512 B) ─────────────▶ gateway → node_presence.json
+
+* **Tempo:** a burst every `presence.period_present_s` (30 s) while someone is present, `period_absent_s` (10 s) when absent or
+  unknown; both doubled while the battery is at or above `charge.warn_temp_c` (38 °C). The period goes in the frame (`period_s`)
+  so the PC's staleness window (`max(60, 3 × period)`) is right.
+* **Heat:** paused at `presence.pause_above_c` (40 °C) or Android thermal status ≥ 2 (MODERATE); resumed only below
+  `resume_below_c` (38 °C) **and** with the status under 2 (hysteresis; `heatPaused`). A `thermal_pause` event goes out once per
+  pause; nothing is sent while paused, so the PC's camera serves (a stale node file is *unknown* for fusion, never *absent*).
+* **Quiet hours / consent / the 65 s rule:** the service is stopped and the camera never opened; a consent flip releases it before
+  the config ack; `sensors_on.camera` is true only while a burst has the camera open.
+* **Start rules (§2.2, §6.2):** the service (type `camera`, notice «Mate: камера») is started only from the visible desk activity,
+  `START_NOT_STICKY`, one attempt per resume; a refused start is `fact.node.event sensor_blocked sensor:"camera"` once. The CAMERA
+  permission is the QR scanner's; the owner grants it at runtime once (`blocked:no_permission` until then).
+* **Unknown is not absent:** camera in use (another app, the USB webcam mode: CameraX `ERROR_CAMERA_IN_USE`), a dark frame (mean
+  luma < 12), no frames, a model error → `present: null` with a `reason`; the PC's own camera serves.
+* **Posture:** asked for on every `pose_every`-th burst (3) and whenever the last label was not "present". The geometry is the PC's
+  (`sensors/camera.py`: `compute_metrics`, `label_posture`, `aggregate_burst`), ported in `NodePresenceCore.kt` and held equal by
+  golden vectors the PC writes (`scripts/presence_export_for_node.py` in the Mate repo → `presence-golden/presence_geometry.json`):
+  labels equal on every vector, `upright_deg` within 0.1°. `upright_deg` is sent raw; the PC applies the owner's calibration.
+* **Confidence:** with a posture it is the PC's merged landmark confidence; present without a usable posture it is the mean
+  detection score; absent it is the share of frames that agreed nobody was there; unknown is 0.
+* **Wake on presence (§5.6):** `DeskScreen.presence()` wakes the desk screen from `dark`/`off` on a label change `false → true`
+  (an unknown label in between does not count as a change), locally, outside quiet hours; `liveDesk.onPresence` is fed by the controller.
+* **Indicators:** `liveIndicators.setCamera(view)`; the camera glyph pulses at each burst, with «камера: рядом» / «камера: никого» /
+  «камера: пауза» (+ «выключена», «недоступна» for consent off / OS refused).
+* **Models** (assets of the module, Apache-2.0, from the MediaPipe model garden): `blaze_face_short_range.tflite` (230 KB),
+  `pose_landmarker_lite.task` (5.8 MB). The **CPU delegate** is used: the GPU delegate needs a GL thread the service does not own and
+  its benefit on the Tensor G2 is not measured (MP-N19). Not measured on a device: burst latency, CPU, heat.
+* **P3 static check:** `npm run check:presence-privacy` (also run by `npm test`, `presence.privacy.test.ts`): no `ImageCapture`,
+  `takePicture`, `Bitmap.compress`, `MediaStore`, `FileOutputStream`, file writers, encoders, preview surfaces or media modules in
+  the presence files; the only visible Kotlin types are `PresenceLabels` (booleans, numbers, short strings) and the service.
+
 ```bash
 npm run check-fixtures        # MANIFEST.sha256 vs files (36), and vs the Mate repo (MATE_REPO=…) when reachable
+npm run check:presence-privacy  # P3: no image can be written/encoded/exported by the presence package (also inside `npm test`)
 npm run live:node             # the real NodeChannel against a real gateway on a test port (needs the Mate repo)
 npm run test:kotlin           # JUnit of the pure Kotlin (microphone gate/chunker/queue/frames and the speaker's queue/stop/duck) on a JVM; no Gradle/SDK needed
 npm run live:node-audio       # the phone's real Kotlin gate -> the real gateway (protocol 1.1) -> a fake mate-voice-vad link;
+npm run live:node-presence    # the app's real NodeChannel + NodePresenceController (scripted camera) -> the real gateway: features, live frames, node_presence.json, consent off before the ack
 npm run live:node-speaker     # the phone's real Kotlin speaker engine (simulated real-time speaker) <- the real gateway: order, started/done, played_ms, barge-in stop, no text/path leaks
                               # LIVE_NODE_AUDIO_RAW=clip.raw LIVE_NODE_AUDIO_MODEL=…/silero_vad.onnx for a real clip + Silero
 ```
 
-Not covered by an automated run: the Android-only Kotlin (`NodeAudio.kt`, `NodeAudioService.kt`, `NodeSpeaker.kt`, the module glue) is
-type-checked against the platform jars but not executed without a device; AEC quality, the echo return loss of the speaker route,
-the duck/stop latency on the real radio hop and a real foreground-service start from the desk activity are the hardware acceptance.
+Not covered by an automated run: the Android-only Kotlin (`NodeAudio.kt`, `NodeAudioService.kt`, `NodeSpeaker.kt`, `NodePresence.kt`,
+`NodePresenceService.kt`, the module glue) is type-checked against the platform jars but not executed without a device; AEC quality, the
+echo return loss of the speaker route, the duck/stop latency on the real radio hop, a real foreground-service start from the desk
+activity, and the presence camera's burst latency, CPU and heat (CameraX + MediaPipe on the Tensor G2) are the hardware acceptance.

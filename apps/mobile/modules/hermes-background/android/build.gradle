@@ -28,6 +28,14 @@ dependencies {
   // MP-N15: Silero VAD (assets/silero_vad.onnx) for the node microphone's gate. The `ai.onnxruntime` API is the same as the
   // desktop jar, which is how SileroOrt is checked against the reference on a JVM (scripts/kotlin-jvm-harness.sh).
   implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
+  // MP-N17: presence bursts. CameraX `ImageAnalysis` only (no preview, no capture; same 1.6.0 expo-camera already ships)
+  // and MediaPipe Tasks Vision for the face detector and the Pose Landmarker lite (assets/blaze_face_short_range.tflite,
+  // assets/pose_landmarker_lite.task).
+  implementation 'androidx.camera:camera-core:1.6.0'
+  implementation 'androidx.camera:camera-camera2:1.6.0'
+  implementation 'androidx.camera:camera-lifecycle:1.6.0'
+  implementation 'androidx.lifecycle:lifecycle-runtime:2.6.2'
+  implementation 'com.google.mediapipe:tasks-vision:0.10.21'
 
   // JVM unit tests of the gate, chunker, queue and frame builders (NodeAudioCore.kt has no Android in it):
   //   ./gradlew :hermes-background:testDebugUnitTest      or, without Gradle:  bash scripts/kotlin-jvm-test.sh

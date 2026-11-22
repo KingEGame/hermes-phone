@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the pure-Kotlin JVM tests of the node microphone WITHOUT Gradle or an Android SDK:
 #   modules/hermes-background/android/src/test/**/*Test.kt  (JUnit 4)  against NodeAudioCore.kt,
-# the part of the microphone that has no Android in it (gate, chunker, queue, frames).
+# the part of the microphone that has no Android in it (gate, chunker, queue, frames) and NodePresenceCore.kt (the PC posture geometry, the burst rules).
 # Gradle runs the same tests as `testDebugUnitTest`; this script is for a PC where only a JDK and the Kotlin compiler
 # jars of a Gradle distribution exist. Needs the network only for the first JUnit download.
 #
@@ -17,7 +17,7 @@ fi
 OUT="$CACHE/classes-test"
 SRC_TEST="$(find "$MOD/src/test" -name '*.kt' | tr '\n' ' ')"
 # shellcheck disable=SC2086
-kjvm_compile "$OUT" "$JUNIT:$HAM" "$SRC_MAIN_DIR/NodeAudioCore.kt" "$SRC_MAIN_DIR/NodeSpeakerCore.kt" $SRC_TEST
+kjvm_compile "$OUT" "$JUNIT:$HAM" "$SRC_MAIN_DIR/NodeAudioCore.kt" "$SRC_MAIN_DIR/NodeSpeakerCore.kt" "$SRC_MAIN_DIR/NodePresenceCore.kt" $SRC_TEST
 
 CLASSES="$(cd "$MOD/src/test/java" && find . -name '*Test.kt' | sed 's#^\./##; s#\.kt$##; s#/#.#g' | tr '\n' ' ')"
 # The tests find the shared fixtures by walking up from the working directory: run from the module's android dir.

@@ -86,4 +86,23 @@ describe('live desk', () => {
     assert.equal(d.evaluate(T0, { tempC: 41, expression: 'joy' }).fpsCap, 12);
     assert.equal(d.evaluate(T0, { tempC: 35, expression: 'joy' }).fpsCap, null);
   });
+
+  it('presence (MP-N17): someone sitting down wakes a sleeping screen, locally, outside quiet hours', () => {
+    const d = fresh();
+    const away = { tempC: 30, expression: 'away' };
+    assert.equal(d.evaluate(T0, away).mode, 'dark');
+    assert.equal(d.evaluate(T0 + 1800_000, away).mode, 'off');
+    assert.equal(d.onPresence(false, T0 + 1801_000), false);
+    assert.equal(d.onPresence(true, T0 + 1812_000), true);
+    assert.equal(d.evaluate(T0 + 1812_001, away).mode, 'face');
+    assert.equal(d.evaluate(T0 + 1812_000 + TOUCH_WAKE_MS, away).mode, 'off');
+  });
+
+  it('presence in quiet hours does not light the room', () => {
+    const d = fresh('00:00-23:59');
+    assert.equal(d.evaluate(T0, CALM).mode, 'off');
+    d.onPresence(false, T0 + 1000);
+    assert.equal(d.onPresence(true, T0 + 11_000), false);
+    assert.equal(d.evaluate(T0 + 11_001, CALM).mode, 'off');
+  });
 });

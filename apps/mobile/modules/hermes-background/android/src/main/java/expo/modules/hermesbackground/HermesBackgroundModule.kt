@@ -184,6 +184,25 @@ class HermesBackgroundModule : Module() {
       NodeAudio.levelNowDb()
     }
 
+    // Mate node presence camera (MP-N17). JS decides WHEN (visible desk activity, consent, quiet hours, heat, period) and
+    // calls these; a burst answers with labels and numbers only (`onNodePresence`), never an image.
+    // `nodePresenceStart` returns "ok" or "blocked:<reason>"; `nodePresenceBurst` returns "ok", "busy" or "blocked:<reason>".
+    Function("nodePresenceStart") {
+      NodePresence.start(context)
+    }
+
+    Function("nodePresenceStop") { reason: String ->
+      NodePresence.stop(reason)
+    }
+
+    Function("nodePresenceBurst") { id: Int, request: Map<String, Any?> ->
+      NodePresence.burst(context, id, BurstRequest.fromMap(request))
+    }
+
+    Function("nodePresenceState") {
+      NodePresence.state
+    }
+
     // Mate node (Phase 1): read-only device state, cards with answer buttons. The channel is JS.
     Function("nodeStatus") {
       NodeBridge.status(context)
@@ -230,6 +249,7 @@ class HermesBackgroundModule : Module() {
     OnCreate {
       NodeBridge.answerListener = { emit("onNodeAnswer", mapOf<String, Any?>()) }
       NodeAudio.onEvent = { emit("onNodeAudio", it) }
+      NodePresence.onEvent = { emit("onNodePresence", it) }
       NodeSpeaker.onEvent = { emit("onNodeTts", it) }
     }
 
@@ -237,6 +257,9 @@ class HermesBackgroundModule : Module() {
       NodeBridge.answerListener = null
       // A reloaded or destroyed JS runtime cannot supervise the microphone any more: it is released (fail closed).
       NodeAudio.onEvent = null
+      // ... and so is the camera (fail closed).
+      NodePresence.onEvent = null
+      NodePresence.stop("module_destroyed")
       NodeAudio.stop("stopped", "module_destroyed")
       NodeSpeaker.onEvent = null
       NodeSpeaker.stop("module_destroyed")
@@ -244,7 +267,7 @@ class HermesBackgroundModule : Module() {
 
     // Single Events(...) call: repeated calls overwrite eventsDefinition (last one wins),
     // and sendEvent() rejects any name not in the final list ("Unsupported event").
-    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer", "onNodeAudio", "onNodeTts", "onNodeFrame")
+    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer", "onNodeAudio", "onNodeTts", "onNodeFrame", "onNodePresence")
   }
 
   private val lastNodeFrameAt = java.util.concurrent.atomic.AtomicLong(0)
