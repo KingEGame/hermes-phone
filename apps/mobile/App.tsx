@@ -20,7 +20,7 @@ import type { RootTabParamList } from './src/navigation/types';
 /** The tab bar is the root navigator, so the container ref is typed against the tabs. */
 const navigationRef = createNavigationContainerRef<RootTabParamList>();
 
-function ThemedNavigationContainer({ children }: { children: React.ReactNode }) {
+function ThemedNavigationContainer({ children, onReady }: { children: React.ReactNode; onReady?: () => void }) {
   const palette = usePalette();
   const navTheme = {
     ...DefaultTheme,
@@ -34,7 +34,7 @@ function ThemedNavigationContainer({ children }: { children: React.ReactNode }) 
     },
   };
   return (
-    <NavigationContainer ref={navigationRef} theme={navTheme} linking={linking}>
+    <NavigationContainer ref={navigationRef} theme={navTheme} linking={linking} onReady={onReady}>
       {children}
     </NavigationContainer>
   );
@@ -48,7 +48,7 @@ function RootContent() {
   useQuickIntake(navigationRef, bridge.ready);
   useWakeWord(navigationRef, { enabled: bridge.wakeWord, mirror: bridge.mirror, ready: bridge.ready });
 
-  // The Home tab picks its first screen (Desk or Home) from `desk.enabled`, so wait for it too.
+  // Wait for the saved desk-mode flag too: with it on, the app opens on the face.
   if (!bridge.ready || !desk.ready) {
     return (
       <View style={[styles.boot, { backgroundColor: palette.bg }]}>
@@ -58,10 +58,15 @@ function RootContent() {
   }
 
   return (
-    <ThemedNavigationContainer>
+    <ThemedNavigationContainer
+      // Desk mode (MP-N5): with the face on, the app opens on it, so a restart or the launcher shows the face.
+      onReady={() => {
+        if (desk.enabled) navigationRef.navigate('Home', { screen: 'Desk' });
+      }}
+    >
       <StatusBar style={palette.isDark ? 'light' : 'dark'} />
       <LockGate>
-        <RootTabNavigator deskEnabled={desk.enabled} />
+        <RootTabNavigator />
       </LockGate>
     </ThemedNavigationContainer>
   );

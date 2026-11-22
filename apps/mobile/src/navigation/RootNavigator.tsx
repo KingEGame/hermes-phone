@@ -32,7 +32,7 @@ export type { RootTabParamList } from './types';
 const Tab = createBottomTabNavigator<RootTabParamList>();
 
 /** Таб-бар: 5 основных табов, каждый со своим стеком */
-export function RootTabNavigator({ deskEnabled = false }: { deskEnabled?: boolean }) {
+export function RootTabNavigator() {
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
@@ -42,11 +42,10 @@ export function RootTabNavigator({ deskEnabled = false }: { deskEnabled?: boolea
       {/* Главная — дашборд */}
       <Tab.Screen
         name="Home"
-        // Desk mode (MP-N5): with the face on, the Home tab opens on Desk, so a restart or the launcher shows the face.
-        children={() => <HomeStack initial={deskEnabled ? 'Desk' : 'Home'} />}
+        component={HomeStack}
         options={({ route }) => ({
           // The desk face is full screen: no tab bar while it is shown.
-          tabBarStyle: (getFocusedRouteNameFromRoute(route) ?? (deskEnabled ? 'Desk' : 'Home')) === 'Desk' ? { display: 'none' } : undefined,
+          tabBarStyle: getFocusedRouteNameFromRoute(route) === 'Desk' ? { display: 'none' } : undefined,
           tabBarLabel: 'Главная',
           tabBarIcon: ({ focused, color }) => (
             <TabIcon name="Home" focused={focused} color={color} />
@@ -102,9 +101,9 @@ export function RootTabNavigator({ deskEnabled = false }: { deskEnabled?: boolea
 }
 
 /** Каждый таб — свой стек, чтобы сохранять навигацию внутри таба */
-function HomeStack({ initial = 'Home' }: { initial?: 'Home' | 'Desk' }) {
+function HomeStack() {
   return (
-    <Stack.Navigator initialRouteName={initial}>
+    <Stack.Navigator>
       <Stack.Screen name="Home" component={HomeScreen} options={{ headerShown: false }} />
       <Stack.Screen name="Search" component={SearchScreen} options={{ title: 'Search' }} />
       <Stack.Screen name="Memory" component={MemoryScreen} options={{ title: 'Память' }} />
