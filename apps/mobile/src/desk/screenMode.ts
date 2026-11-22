@@ -7,7 +7,8 @@
  *  - `off`   black: quiet hours with `screen_off_in_quiet_hours`, or away for `screen_off_when_away_s`.
  *
  * Wake (back to `face`): a touch (for TOUCH_WAKE_MS), or any ask on screen that is still open. An ask is a
- * question from the PC, urgent or not; an urgent tell is treated as a touch by the caller.
+ * question from the PC, urgent or not; an urgent tell is treated as a touch by the caller. Since MP-N17 also: the
+ * presence camera seeing someone sit down (`presence()`), outside quiet hours.
  */
 import type { DeskConfig } from './schedule';
 
@@ -32,6 +33,8 @@ export class DeskScreen {
   private wakeUntil = -Infinity;
   /** When the current run of away/sleep began, or null. */
   private awaySince: number | null = null;
+  /** The last known (non-null) label of the node's presence camera. */
+  private lastPresent: boolean | null = null;
 
   get current(): ScreenMode {
     return this.mode;
@@ -40,6 +43,22 @@ export class DeskScreen {
   /** A touch on the screen (or an urgent tell): awake for TOUCH_WAKE_MS. */
   wake(nowMs: number): void {
     this.wakeUntil = nowMs + TOUCH_WAKE_MS;
+  }
+
+  /**
+   * The presence camera's verdict (MP-N17, voice spec §5.6). A change `present: false → true` (someone sat down) wakes
+   * the screen from `dark` / `off`, the same wake as a touch — locally, so it does not wait for the PC. Quiet hours are
+   * the one exception: the room stays dark at night. An unknown label (`null`: the camera was busy, a dark frame) is not
+   * a change and is not remembered, so `false → unknown → true` still counts; the very first label of a session does not
+   * wake anything (there is nothing it changed from). Returns whether the screen was woken.
+   */
+  presence(present: boolean | null, nowMs: number, quiet: boolean): boolean {
+    if (present === null) return false;
+    const sat = this.lastPresent === false && present;
+    this.lastPresent = present;
+    if (!sat || quiet) return false;
+    this.wake(nowMs);
+    return true;
   }
 
   /** Re-evaluate with the latest inputs and return the mode. Call it on every tick. */

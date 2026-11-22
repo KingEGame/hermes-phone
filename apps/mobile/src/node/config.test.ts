@@ -56,6 +56,26 @@ describe('applyConfig', () => {
     assert.deepEqual(applyConfig(defaultNodeConfig(), 'garbage').rejected, []);
   });
 
+  it('the presence group (MP-N17): defaults are the spec\'s, ranges are the gateway\'s, the fixture applies cleanly', () => {
+    const d = defaultNodeConfig().presence;
+    assert.deepEqual(d, { period_present_s: 30, period_absent_s: 10, burst_frames: 5, pose_every: 3, pause_above_c: 40, resume_below_c: 38 });
+    const ok = applyConfig(defaultNodeConfig(), fixture('node.config.av').config);
+    assert.deepEqual(ok.rejected, []);
+    assert.deepEqual(ok.config.presence, d);
+    const r = applyConfig(defaultNodeConfig(), {
+      presence: { period_present_s: 0, period_absent_s: 3601, burst_frames: 31, pose_every: 0, pause_above_c: 101, resume_below_c: 'cool', period_future: 1 },
+    });
+    assert.deepEqual(r.rejected.sort(), ['presence.burst_frames', 'presence.pause_above_c', 'presence.period_absent_s', 'presence.period_present_s', 'presence.pose_every', 'presence.resume_below_c']);
+    assert.deepEqual(r.config.presence, d, 'every bad key keeps its old value');
+    const good = applyConfig(defaultNodeConfig(), { presence: { period_present_s: 45, burst_frames: 8, pause_above_c: 41.5 } });
+    assert.deepEqual(good.rejected, []);
+    assert.equal(good.config.presence.period_present_s, 45);
+    assert.equal(good.config.presence.burst_frames, 8);
+    assert.equal(good.config.presence.pause_above_c, 41.5);
+    assert.equal(good.config.presence.period_absent_s, 10, 'untouched keys keep their value');
+    assert.equal(applyConfig(defaultNodeConfig(), { presence: 3 }).rejected[0], 'presence');
+  });
+
   it('reports consent that went true → false as revoked', () => {
     const on = applyConfig(defaultNodeConfig(), { consent: { mic: true, camera: true, sensors: false } }).config;
     const r = applyConfig(on, { consent: { mic: false, camera: true } });

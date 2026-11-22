@@ -3,8 +3,10 @@ import { describe, it } from 'node:test';
 import type { TtsEvent } from './events';
 import {
   IDLE_INPUT,
+  LABEL_CAMERA_BLOCKED,
   LABEL_CAMERA_NEAR,
   LABEL_CAMERA_NONE,
+  LABEL_CAMERA_OFF,
   LABEL_CAMERA_PAUSED,
   LABEL_HEARING,
   LABEL_MIC_BLOCKED,
@@ -128,6 +130,18 @@ describe('indicators: the §6.3 table', () => {
     assert.equal(alone.caption, LABEL_CAMERA_PAUSED);
     assert.equal(LABEL_CAMERA_PAUSED, 'камера: пауза');
     assert.equal(indicatorView(withCamera({ pause: 'quiet_hours' })).caption, LABEL_MIC_LISTENING);
+  });
+
+  it('a camera that is switched off or refused by the OS is struck, with its own caption (not «пауза»)', () => {
+    const noMic = { mic: { present: false, state: 'stopped' as const, why: null, gate: false } };
+    const off = indicatorView(withCamera({ pause: 'off' }, noMic));
+    assert.equal(off.camera, 'struck');
+    assert.equal(off.caption, LABEL_CAMERA_OFF);
+    const blocked = indicatorView(withCamera({ pause: 'blocked' }, noMic));
+    assert.equal(blocked.camera, 'struck');
+    assert.equal(blocked.caption, LABEL_CAMERA_BLOCKED);
+    assert.equal(LABEL_CAMERA_OFF, 'камера: выключена');
+    assert.equal(LABEL_CAMERA_BLOCKED, 'камера: недоступна');
   });
 
   it('row 8 — PC offline (120 s): both glyphs struck, the "PC offline" mark, a calm local face (no meter, no envelope)', () => {

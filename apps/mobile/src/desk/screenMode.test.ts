@@ -86,3 +86,74 @@ describe('desk screen state machine', () => {
     assert.equal(s.current, 'off');
   });
 });
+
+// ── wake on presence (MP-N17, voice spec §5.6) ───────────────────────────────
+describe('wake on presence: a label change false → true wakes the screen', () => {
+  /** The screen asleep because the PC says away for a long time. */
+  function asleep(): DeskScreen {
+    const s = new DeskScreen();
+    tick(s, { nowMs: NOON, expression: 'away' });
+    assert.equal(tick(s, { nowMs: NOON + 1800 * 1000, expression: 'away' }), 'off');
+    return s;
+  }
+
+  it('someone sits down: nobody → somebody wakes the screen from off, for the touch window', () => {
+    const s = asleep();
+    const t = NOON + 1900 * 1000;
+    assert.equal(s.presence(false, t - 10_000, false), false, 'nobody is not a wake');
+    assert.equal(s.presence(true, t, false), true);
+    assert.equal(tick(s, { nowMs: t + 1, expression: 'away' }), 'face', 'awake, though the PC still says away');
+    assert.equal(tick(s, { nowMs: t + TOUCH_WAKE_MS - 1, expression: 'away' }), 'face');
+    assert.equal(tick(s, { nowMs: t + TOUCH_WAKE_MS, expression: 'away' }), 'off', 'then the PC\'s away decides again');
+  });
+
+  it('wakes from dark too (away for a short time)', () => {
+    const s = new DeskScreen();
+    assert.equal(tick(s, { nowMs: NOON, expression: 'away' }), 'dark');
+    s.presence(false, NOON + 1000, false);
+    assert.equal(s.presence(true, NOON + 12_000, false), true);
+    assert.equal(tick(s, { nowMs: NOON + 12_001, expression: 'away' }), 'face');
+  });
+
+  it('not in quiet hours: the room stays dark at night', () => {
+    const s = new DeskScreen();
+    s.presence(false, NOON, true);
+    assert.equal(s.presence(true, NOON + 10_000, true), false);
+    assert.equal(tick(s, { nowMs: NOON + 10_001, quiet: true }), 'off');
+  });
+
+  it('only a CHANGE counts: present → present, absent → absent and the first label of a session do not wake', () => {
+    const s = asleep();
+    const t = NOON + 1900 * 1000;
+    assert.equal(s.presence(true, t, false), false, 'the first label has nothing to change from');
+    assert.equal(s.presence(true, t + 10_000, false), false, 'still there');
+    assert.equal(tick(s, { nowMs: t + 10_001, expression: 'away' }), 'off');
+    assert.equal(s.presence(false, t + 20_000, false), false);
+    assert.equal(s.presence(false, t + 30_000, false), false);
+  });
+
+  it('unknown (null) is neither a change nor remembered: false → unknown → true still wakes', () => {
+    const s = asleep();
+    const t = NOON + 1900 * 1000;
+    s.presence(false, t, false);
+    assert.equal(s.presence(null, t + 10_000, false), false);
+    assert.equal(s.presence(null, t + 20_000, false), false);
+    assert.equal(s.presence(true, t + 30_000, false), true);
+    // and unknown after "present" does not turn it into "absent": leaving and returning is what wakes
+    assert.equal(s.presence(null, t + 40_000, false), false);
+    assert.equal(s.presence(true, t + 50_000, false), false);
+  });
+
+  it('a quiet-hours label is remembered: sitting down at night, then the morning label "present" is no change', () => {
+    const s = new DeskScreen();
+    s.presence(false, NOON, true);
+    s.presence(true, NOON + 1, true); // night: no wake, but remembered as present
+    assert.equal(s.presence(true, NOON + 2, false), false);
+  });
+
+  it('an ask or a touch still wake it as before', () => {
+    const s = asleep();
+    s.wake(NOON + 1900 * 1000);
+    assert.equal(tick(s, { nowMs: NOON + 1900 * 1000 + 1, expression: 'away' }), 'face');
+  });
+});

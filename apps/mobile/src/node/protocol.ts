@@ -126,6 +126,16 @@ export const SENSOR_NAMES = ['mic', 'camera'] as const;
 export const MIC_CAPABILITY = 'mic';
 /** `speaker` is declared only by a build that has the native speaker (MP-N16); it needs no consent flag (§6.1: playback only). */
 export const SPEAKER_CAPABILITY = 'speaker';
+/** `camera` is declared only by a build that has the native presence camera (MP-N17); the gateway answers NOT_ENABLED until consent.camera is on. */
+export const CAMERA_CAPABILITY = 'camera';
+
+// ── Presence (protocol 1.1, MP-N17): `fact.presence.node`, a LIVE event (voice spec §5.2) ─────────────
+/** Topics that travel as `live: true` events: no `seq`, no outbox, no ack, latest wins. */
+export const LIVE_TOPICS = ['fact.presence.node', 'fact.voice.level'] as const;
+/** A live frame's payload is numbers and labels, never pixels: at most this many bytes. */
+export const LIVE_PAYLOAD_MAX = 512;
+export const PRESENCE_POSTURES = ['upright', 'leaning', 'hunched'] as const;
+export const PRESENCE_TOPIC = 'fact.presence.node';
 
 export const NODE_TO_GW_TYPES = [
   'node.hello',
@@ -225,8 +235,23 @@ export interface NodeConfig {
   diag: { express_ack: boolean };
   charge: { limit_expected_pct: number; warn_temp_c: number };
   thermal: { pause_heavy_above_c: number };
-  /** 1.1 (voice spec §2.9): the microphone. The `presence` group is read by MP-N17, not here. */
+  /** 1.1 (voice spec §2.9): the microphone. */
   audio: AudioConfig;
+  /** 1.1 (voice spec §5.1, §2.9): the presence camera's tempo and heat limits (MP-N17). */
+  presence: PresenceConfig;
+}
+
+export interface PresenceConfig {
+  /** Seconds between bursts while someone is present / while nobody (or unknown). Doubled above `charge.warn_temp_c`. */
+  period_present_s: number;
+  period_absent_s: number;
+  /** Frames per burst. */
+  burst_frames: number;
+  /** The posture is computed every N-th burst, and whenever `present` just changed. */
+  pose_every: number;
+  /** Heat: paused at this battery temperature (or Android thermal status ≥ 2), resumed below `resume_below_c`. */
+  pause_above_c: number;
+  resume_below_c: number;
 }
 
 export interface AudioConfig {
@@ -269,7 +294,9 @@ export type NodeEventPayload =
   | { kind: 'clock_skew'; skew_ms: number }
   | { kind: 'sensor_blocked'; sensor: (typeof SENSOR_NAMES)[number]; reason: string }
   | { kind: 'audio_dropped'; ms: number }
-  | { kind: 'audio_gate_noisy'; gate_duty_10m?: number; threshold?: number };
+  | { kind: 'audio_gate_noisy'; gate_duty_10m?: number; threshold?: number }
+  /** The presence camera paused for heat (voice spec §5.1): the battery temperature that did it, when known. */
+  | { kind: 'thermal_pause'; temp_c?: number; sensor?: string };
 
 // ── Frame types ─────────────────────────────────────────────────────────
 export interface NodeHello {
@@ -420,11 +447,13 @@ export interface EventFrame<P = Record<string, unknown>> {
   topic: string;
   id: string;
   ts: number;
-  /** Node → gateway only. */
+  /** Node → gateway only, except on a live frame (`live: true`), which has none. */
   seq?: number;
   /** Gateway → node only. */
   ref?: { bus_id: number };
   replay?: boolean;
+  /** A live frame (voice spec §5.2): no `seq`, no outbox, no ack; the latest one wins. */
+  live?: boolean;
   payload: P;
 }
 
@@ -765,6 +794,20 @@ function checkEventKind(p: Obj): void {
 }
 
 // ── audio.* (voice spec §2.5), ported from `core/node_protocol.py` ──────────
+/** Bytes of a string in UTF-8 (Hermes has no TextEncoder to lean on). */
+export function utf8Size(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff) {
+      n += 4; // a surrogate pair is one 4-byte code point
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
 /** Size in bytes of a strict base64 string, or null when it is not one (no whitespace, correct padding). */
 export function base64Size(s: string): number | null {
   if (s.length === 0 || s.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) return null;
@@ -835,6 +878,24 @@ function checkAudioCtl(f: Obj): void {
   if (mic === 'pause') oneOf(reason, AUDIO_CTL_REASONS, 'reason');
 }
 
+function checkPresence(p: Obj): void {
+  const w = 'payload.';
+  bool(p, 'present', { required: false, where: w }); // null = unknown
+  const posture = str(p, 'posture', { max: 16, required: false, where: w });
+  if (posture !== undefined && !(PRESENCE_POSTURES as readonly string[]).includes(posture)) fail('payload.posture: not one of ' + PRESENCE_POSTURES.join(','));
+  num(p, 'confidence', { lo: 0, hi: 1, where: w });
+  num(p, 'upright_deg', { lo: -180, hi: 180, required: false, where: w });
+  int(p, 'frames', { lo: 0, hi: 64, where: w });
+  int(p, 'period_s', { lo: 1, hi: 3600, where: w });
+  int(p, 'burst_ms', { lo: 0, required: false, where: w });
+  str(p, 'stage', { max: 16, required: false, where: w });
+  str(p, 'reason', { max: 32, min: 0, required: false, where: w });
+  for (const [k, v] of Object.entries(p)) {
+    if (typeof v === 'object' && v !== null) fail(`payload.${k}: no nested values in a presence frame`);
+    if (typeof v === 'string' && v.length > 64) fail(`payload.${k}: too long`);
+  }
+}
+
 const PAYLOAD_CHECKS: Record<string, (p: Obj) => void> = {
   'cmd.body.express': checkExpress,
   'cmd.pet.speak': checkPetSpeak,
@@ -842,6 +903,7 @@ const PAYLOAD_CHECKS: Record<string, (p: Obj) => void> = {
   'cmd.owner.ask': checkAsk,
   'fact.owner.answer': checkAnswer,
   'fact.node.status': checkStatus,
+  'fact.presence.node': checkPresence,
 };
 
 function checkEvent(f: Obj, direction?: Direction): void {
@@ -851,10 +913,15 @@ function checkEvent(f: Obj, direction?: Direction): void {
   int(f, 'ts', { lo: 0 });
   const payload = obj(f, 'payload')!;
   const replay = bool(f, 'replay', { required: false });
+  const live = bool(f, 'live', { required: false });
   const ref = obj(f, 'ref', { required: false });
   const busId = ref ? int(ref, 'bus_id', { lo: 1, where: 'ref.' }) : undefined;
-  if (direction === 'node->gw') int(f, 'seq', { lo: 1 });
-  else if (f.seq !== undefined && f.seq !== null) int(f, 'seq', { lo: 1 });
+  if (live === true && !(LIVE_TOPICS as readonly string[]).includes(topic)) fail('live: only live topics may set it');
+  if (direction === 'node->gw') {
+    if (live !== true) int(f, 'seq', { lo: 1 });
+  } else if (f.seq !== undefined && f.seq !== null) int(f, 'seq', { lo: 1 });
+  if (live === true && f.seq !== undefined && f.seq !== null) fail('seq: a live frame has none');
+  if (live === true && direction !== 'gw->node' && utf8Size(JSON.stringify(payload)) > LIVE_PAYLOAD_MAX) fail(`payload: a live frame carries at most ${LIVE_PAYLOAD_MAX} bytes`);
   if (direction === 'gw->node') {
     if (replay) fail('replay: only the node replays');
     if (!(GW_TO_NODE_TOPICS as readonly string[]).includes(topic)) fail('topic: not allowed gateway -> node');
@@ -940,6 +1007,29 @@ export function validateNotifyPayload(p: unknown): NotifyBusPayload {
 // ── Frame builders (node → gateway) ─────────────────────────────────────
 export function nodeEventId(installId: string, seq: number): string {
   return `n-${installId.slice(0, 8)}-${String(seq).padStart(6, '0')}`;
+}
+
+/** The id of a live frame: `n-<install>-L000041` (the `L` keeps it apart from outbox ids; voice spec §5.2). */
+export function nodeLiveId(installId: string, n: number): string {
+  return `n-${installId.slice(0, 8)}-L${String(n).padStart(6, '0')}`;
+}
+
+/** The payload of `fact.presence.node` (§5.2): labels and numbers, ≤ 512 B, no field that can hold a pixel. */
+export type PresencePayload = {
+  present: boolean | null;
+  posture: (typeof PRESENCE_POSTURES)[number] | null;
+  confidence: number;
+  upright_deg?: number;
+  frames: number;
+  period_s: number;
+  burst_ms: number;
+  stage: string;
+  reason: string;
+};
+
+/** A live presence frame: no `seq`, no outbox, no ack; the latest one wins. */
+export function presenceLiveFrame(id: string, ts: number, payload: PresencePayload): EventFrame<PresencePayload> {
+  return { type: 'event', topic: PRESENCE_TOPIC, id, ts, live: true, payload };
 }
 
 export interface HelloInfo {

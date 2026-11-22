@@ -7,14 +7,18 @@ import {
   CLOSE,
   FrameError,
   KNOWN_TYPES,
+  LIVE_PAYLOAD_MAX,
   MIC_CAPABILITY,
   PHASE1_CAPABILITIES,
   eventFrame,
   negotiate,
   nodeEventId,
+  nodeLiveId,
   nodeHello,
   nodeUrl,
   parseGatewayFrame,
+  presenceLiveFrame,
+  utf8Size,
   validateFrame,
   validateNotifyPayload,
   type Direction,
@@ -32,6 +36,7 @@ const DIRECTION: Record<string, Direction> = {
   'fact.node.status': 'node->gw',
   'fact.node.event': 'node->gw',
   'fact.owner.answer': 'node->gw',
+  'fact.presence.node': 'node->gw',
   'audio.start': 'node->gw',
   'audio.chunk': 'node->gw',
   'audio.end': 'node->gw',
@@ -52,13 +57,12 @@ const DIRECTION: Record<string, Direction> = {
 };
 
 /**
- * Fixtures of the speaker (MP-N16) and presence (MP-N17) cards: copied here so the manifest equals the Mate repo's, and
- * checked to be JSON objects; their validators arrive with those cards. Nothing in this app sends or reads them yet.
+ * Fixtures of the speaker (MP-N16) card and the gateway's state files: copied here so the manifest equals the Mate repo's, and
+ * checked to be JSON objects. (The `fact.presence.node` frame has its validator since MP-N17 and is in DIRECTION above.)
  */
 const LATER_CARDS = [
   'cmd.node.speak',
   'fact.node.tts',
-  'fact.presence.node',
   'node_audio',
   'node_presence',
   'tts.begin',
@@ -91,7 +95,7 @@ describe('fixtures', () => {
     for (const n of names) assert.ok(n in DIRECTION || n === 'cmd.node.notify' || LATER_CARDS.includes(n), `no direction for ${n}`);
   });
 
-  it('the fixtures of the speaker and presence cards are JSON objects and are not claimed by a validator yet', () => {
+  it('the fixtures of the speaker card (MP-N16) and the node-presence state file are JSON objects and are not claimed by a validator yet', () => {
     for (const n of LATER_CARDS) {
       const f = fixture(n);
       assert.equal(typeof f, 'object', n);
@@ -173,6 +177,38 @@ describe('validation rules (one per rule)', () => {
     assert.equal(bad({ ...g, id: 'bus:1' }, 'gw->node').code, 'VALIDATION_ERROR');
     assert.equal(bad({ ...g, replay: true }, 'gw->node').code, 'VALIDATION_ERROR');
     assert.equal(bad({ ...g, topic: 'cmd.owner.other' }, 'gw->node').code, 'VALIDATION_ERROR');
+  });
+
+  it('fact.presence.node (live): no seq, ≤ 512 B, labels and numbers only, the PC\'s ranges', () => {
+    const f = fixture('fact.presence.node');
+    assert.equal(f.live, true);
+    assert.equal(validateFrame(f, 'node->gw'), f);
+    // a live frame has no seq (and may not have one); a non-live node frame still needs it
+    assert.equal(bad({ ...f, seq: 3 }, 'node->gw').code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...f, live: false }, 'node->gw').code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...f, topic: 'fact.node.status', payload: fixture('fact.node.status').payload }, 'node->gw').code, 'VALIDATION_ERROR', 'only live topics may be live');
+    // unknown (null) is allowed for present and posture; the labels are a closed set
+    validateFrame({ ...f, payload: { ...f.payload, present: null, posture: null, reason: 'camera_in_use', stage: 'none', frames: 0 } }, 'node->gw');
+    assert.equal(bad({ ...f, payload: { ...f.payload, posture: 'slouching' } }, 'node->gw').code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...f, payload: { ...f.payload, confidence: 1.2 } }, 'node->gw').code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...f, payload: { ...f.payload, period_s: 0 } }, 'node->gw').code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...f, payload: { ...f.payload, frames: 65 } }, 'node->gw').code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...f, payload: { ...f.payload, upright_deg: 181 } }, 'node->gw').code, 'VALIDATION_ERROR');
+    // no field that could hold pixels: no nesting, no long strings, and the whole payload under 512 bytes
+    assert.equal(bad({ ...f, payload: { ...f.payload, blob: { a: 1 } } }, 'node->gw').code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...f, payload: { ...f.payload, blob: [1, 2] } }, 'node->gw').code, 'VALIDATION_ERROR');
+    assert.equal(bad({ ...f, payload: { ...f.payload, note: 'x'.repeat(65) } }, 'node->gw').code, 'VALIDATION_ERROR');
+    const wide: Record<string, string> = {};
+    for (let i = 0; i < 12; i++) wide[`k${i}`] = 'x'.repeat(60);
+    assert.equal(bad({ ...f, payload: { ...f.payload, ...wide } }, 'node->gw').code, 'VALIDATION_ERROR', 'over 512 bytes');
+  });
+
+  it('presenceLiveFrame and nodeLiveId build what the fixture shows', () => {
+    const f = fixture('fact.presence.node');
+    assert.equal(nodeLiveId('3f9c1c2e-6a52-4a87-9d0e-0a8e5b0f7a11', 41), f.id);
+    assert.deepEqual(presenceLiveFrame(f.id, f.ts, f.payload), f);
+    assert.ok(utf8Size(JSON.stringify(f.payload)) <= LIVE_PAYLOAD_MAX);
+    assert.equal(utf8Size('aé€😀'), 1 + 2 + 3 + 4);
   });
 
   it('cmd.body.express: 13 names, ranges', () => {

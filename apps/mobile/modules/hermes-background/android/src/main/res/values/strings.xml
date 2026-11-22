@@ -18,4 +18,8 @@
   <string name="hermes_node_mic_channel">Микрофон Mate</string>
   <string name="hermes_node_mic_title">Mate слушает</string>
   <string name="hermes_node_mic_text">Микрофон включён. Выключается с ПК или в настройках.</string>
+  <!-- Mate node presence camera (MP-N17): the always-visible notice while the camera may open for a burst -->
+  <string name="hermes_node_camera_channel">Камера Mate</string>
+  <string name="hermes_node_camera_title">Mate: камера</string>
+  <string name="hermes_node_camera_text">Камера открывается на секунду раз в 10–30 с и ничего не сохраняет. Выключается с ПК или в настройках.</string>
 </resources>

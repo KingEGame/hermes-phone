@@ -16,9 +16,10 @@
  * from starting a microphone or camera service, and the product rule is stricter: the sensors start only from the visible
  * desk activity (§2.2, §6.2 rule 3).
  *
- * The presence (camera) service of MP-N17 is declared only once its class exists in the module (`presence: true`
- * is computed from the file system); declaring a service whose class is missing would fail a release lint. Its
- * permission `FOREGROUND_SERVICE_CAMERA` comes with it.
+ * The presence (camera) service of MP-N17 is declared once its class exists in the module (`presence: true`
+ * is computed from the file system; the class is there since MP-N17, so every prebuild declares it); declaring a service
+ * whose class is missing would fail a release lint. Its permission `FOREGROUND_SERVICE_CAMERA` comes with it; the plain
+ * camera permission is declared by the QR scanner's plugin, and the owner grants it at runtime once.
  *
  * `addNodeSensors` is the pure part (a manifest object in, the same object out, idempotent) and is what the tests call.
  */
@@ -82,3 +83,4 @@ module.exports = withNodeSensors;
 module.exports.addNodeSensors = addNodeSensors;
 module.exports.AUDIO_SERVICE = AUDIO_SERVICE;
 module.exports.PRESENCE_SERVICE = PRESENCE_SERVICE;
+module.exports.presenceServiceExists = presenceServiceExists;

@@ -23,6 +23,9 @@ export const LABEL_HEARING = 'слышу';
 export const LABEL_CAMERA_NEAR = 'камера: рядом';
 export const LABEL_CAMERA_NONE = 'камера: никого';
 export const LABEL_CAMERA_PAUSED = 'камера: пауза';
+/** Not in the spec's table (like the mic's «недоступен»): the camera is switched off (consent, the PC went quiet) or the OS refused it. */
+export const LABEL_CAMERA_OFF = 'камера: выключена';
+export const LABEL_CAMERA_BLOCKED = 'камера: недоступна';
 
 export interface IndicatorInput {
   /** The link is in the "PC offline" state (120 s without a frame, §4.1). */
@@ -37,14 +40,14 @@ export interface IndicatorInput {
     gate: boolean;
   };
   camera: {
-    /** This build has the presence camera (MP-N17; none yet). */
+    /** This build has the presence camera (MP-N17). */
     present: boolean;
     /** A burst is open right now. */
     burst: boolean;
     /** The newest burst's label: someone is there / nobody. */
     result: 'near' | 'none' | null;
-    /** The camera is paused: thermal limit or quiet hours. */
-    pause: 'thermal' | 'quiet_hours' | null;
+    /** The camera is not taking bursts: heat or quiet hours (`пауза`), switched off, or refused by the OS. */
+    pause: 'thermal' | 'quiet_hours' | 'off' | 'blocked' | null;
   };
   /** The expression on the face, as the PC set it. */
   expression: string;
@@ -113,6 +116,8 @@ function cameraGlyph(c: IndicatorInput['camera']): GlyphState {
 
 function cameraCaption(c: IndicatorInput['camera']): string | null {
   if (!c.present) return null;
+  if (c.pause === 'off') return LABEL_CAMERA_OFF;
+  if (c.pause === 'blocked') return LABEL_CAMERA_BLOCKED;
   if (c.pause) return LABEL_CAMERA_PAUSED;
   if (c.burst || c.result) return c.result === 'near' ? LABEL_CAMERA_NEAR : c.result === 'none' ? LABEL_CAMERA_NONE : null;
   return null;

@@ -37,7 +37,7 @@ export class IndicatorStore {
     this.input.mic = { ...this.input.mic, gate: open };
   }
 
-  /** The presence camera (MP-N17 feeds this; until then `present` stays false and no camera glyph is drawn). */
+  /** The presence camera (`NodeProvider` feeds it from `NodePresenceController.view()`; `present` is false in an APK without it). */
   setCamera(c: Partial<IndicatorInput['camera']>): void {
     this.input.camera = { ...this.input.camera, ...c };
   }
