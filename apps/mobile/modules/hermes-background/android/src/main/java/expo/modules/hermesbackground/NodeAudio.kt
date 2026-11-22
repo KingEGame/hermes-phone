@@ -55,7 +55,8 @@ object NodeAudio {
   @Volatile private var speaking = false
   @Volatile private var permitAt = 0L
   @Volatile private var silenced = false
-
+  /** Level of the last 30 ms frame in dBFS (power), for the face's listening meter (§6.3): a short window, unlike `level`. */
+  @Volatile private var lastFrameDb = -120.0
   private var appCtx: Context? = null
   private var record: AudioRecord? = null
   private var aec: AcousticEchoCanceler? = null
@@ -88,6 +89,7 @@ object NodeAudio {
       appCtx = ctx.applicationContext
       cfg = config
       pendingCfg = config
+      NodeSpeaker.setConfig(config)
       // Already running: only the socket (a reconnect gives a new one) and the gate values change. This works from the
       // background too — nothing is started, so the while-in-use rule does not apply.
       if (state == "listening" || state == "starting") {
@@ -119,11 +121,15 @@ object NodeAudio {
     // does stop + start for that (src/node/audio.ts), so nothing restarts here on its own.
     cfg = config
     pendingCfg = config
+    NodeSpeaker.setConfig(config) // volume and duck depth of the speaker (MP-N16)
   }
 
   fun setSpeaking(on: Boolean) {
     speaking = on
   }
+
+  /** The microphone's level over the last frame (≈30 ms) in dBFS; -120 when it is not listening. Polled by the face at ≤ 10 Hz. */
+  fun levelNowDb(): Double = if (state == "listening") lastFrameDb else -120.0
 
   /** Stop capturing and release the microphone. `newState`: stopped | paused | yielded. */
   fun stop(newState: String, reason: String) {
@@ -296,6 +302,9 @@ object NodeAudio {
       watchSilencing(rec)
       val g = GateMachine(c, c.source) { "a-" + UUID.randomUUID().toString().substring(0, 8) + "-" + (++streamCounter).toString().padStart(4, '0') }
       g.aec = aecOn
+      // The barge-in moment (§4.7): the owner's voice opened the gate while the speaker plays. Duck at once and locally; the
+      // PC decides whether it was the owner (then `tts.stop` comes) or not (the duck is restored after 1.5 s).
+      g.onOpen = { whileSpeaking -> if (whileSpeaking) NodeSpeaker.duck() }
       gate = g
       synchronized(lock) {
         if (gen != captureGen) return
@@ -320,6 +329,7 @@ object NodeAudio {
     val buf = ShortArray(NodeAudioWire.FRAME_SAMPLES)
     var anchor = 0L
     var i = 0L
+    var gateWasOpen = false
     while (gen == captureGen) {
       var got = 0
       while (got < buf.size && gen == captureGen) {
@@ -346,6 +356,7 @@ object NodeAudio {
       }
       val power = Pcm.power(buf)
       level.add(power)
+      lastFrameDb = Pcm.db(power)
       val up = uplink
       if (resetForLink) {
         resetForLink = false
@@ -357,6 +368,11 @@ object NodeAudio {
       val p = model.probability(buf)
       val outs = g.onFrame(Pcm.toBytes(buf), tMs, p, speaking, muted)
       for (o in outs) queue.offer(o)
+      // The face's mic glyph brightens within a frame of the gate (§6.3): say so, locally, only when it changes.
+      if (g.isOpen != gateWasOpen) {
+        gateWasOpen = g.isOpen
+        event(mapOf("type" to "gate", "open" to gateWasOpen))
+      }
       g.takeNoisy()?.let { event(mapOf("type" to "noisy", "gate_duty_10m" to it.duty, "threshold" to it.threshold)) }
     }
   }

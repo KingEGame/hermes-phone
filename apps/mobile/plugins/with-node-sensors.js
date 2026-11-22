@@ -6,6 +6,9 @@
  *
  *  - `FOREGROUND_SERVICE_MICROPHONE` (Android 14+) and `RECORD_AUDIO` (also declared by the expo-audio plugin; adding it
  *    twice is harmless);
+ *  - `MODIFY_AUDIO_SETTINGS` (a normal permission, granted at install) for the node speaker (MP-N16): it puts the phone
+ *    in communication mode on the built-in speaker while a reply plays, which is the route the microphone's echo
+ *    canceller references;
  *  - `NodeAudioService` with `foregroundServiceType="microphone"`, not exported, no intent filter — so nothing outside
  *    the app can start it, and the only code that does is `NodeAudio.start`, called from the visible activity.
  *
@@ -28,7 +31,7 @@ const AUDIO_SERVICE = `${MODULE_PACKAGE}.NodeAudioService`;
 const PRESENCE_SERVICE = `${MODULE_PACKAGE}.NodePresenceService`;
 
 const PERM = 'android.permission.';
-const AUDIO_PERMISSIONS = [`${PERM}RECORD_AUDIO`, `${PERM}FOREGROUND_SERVICE_MICROPHONE`];
+const AUDIO_PERMISSIONS = [`${PERM}RECORD_AUDIO`, `${PERM}FOREGROUND_SERVICE_MICROPHONE`, `${PERM}MODIFY_AUDIO_SETTINGS`];
 const PRESENCE_PERMISSIONS = [`${PERM}FOREGROUND_SERVICE_CAMERA`];
 
 function addPermission(manifest, name) {

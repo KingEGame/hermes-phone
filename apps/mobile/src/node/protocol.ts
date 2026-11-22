@@ -124,6 +124,8 @@ export const AUDIO_CTL_MIC = ['pause', 'resume'] as const;
 export const SENSOR_NAMES = ['mic', 'camera'] as const;
 /** What this build may declare in `node.hello.capabilities` on top of the Phase 1 three. */
 export const MIC_CAPABILITY = 'mic';
+/** `speaker` is declared only by a build that has the native speaker (MP-N16); it needs no consent flag (§6.1: playback only). */
+export const SPEAKER_CAPABILITY = 'speaker';
 
 export const NODE_TO_GW_TYPES = [
   'node.hello',

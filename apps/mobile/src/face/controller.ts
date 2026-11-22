@@ -9,7 +9,8 @@
  * 'stale'}`. The controller trusts that, keeps its own `bus_id` guard (cheap, and replays must never go back),
  * and turns `calm` and the link state into the calm idle plus the mark.
  */
-import type { FaceEvent, LinkKind } from '../node/events';
+import type { FaceEvent, LinkKind, TtsEvent } from '../node/events';
+import { meterLevel, type IndicatorView } from '../node/indicators';
 import type { DrawList } from './draw';
 import { Motion } from './motion';
 import { mathRandomRng, type Rng } from './pyrandom';
@@ -67,7 +68,13 @@ export interface FaceFrame {
   expression: string;
   /** How long to wait before the next frame, ms. */
   intervalMs: number;
+  /** The mic / camera indicator strip (voice spec §6.3); null while nothing feeds it (tests, the gallery). */
+  indicators: IndicatorView | null;
 }
+
+/** A cmd.pet.speak for a reply the node is (or just was) speaking itself is not driven a second time (§4.6 rule 1). */
+export const TTS_HOLD_MS = 1_500;
+const TTS_CORR_KEEP = 16;
 
 export interface FaceControllerOptions {
   /** Local wall clock in ms. Injected for tests. */
@@ -85,6 +92,11 @@ export class FaceController {
   private thermal: string | null = null;
   private fpsCap: number | null = null;
   private lastBusId = 0;
+  /** Sentences of the node's own speaker that are audible now (utt → correlation id). */
+  private ttsActive = new Map<string, string>();
+  private ttsCorrs: string[] = [];
+  private ttsHoldUntil = 0;
+  private indicatorSource: ((expression: string) => IndicatorView) | null = null;
 
   constructor(
     private readonly spec: FaceSpec,
@@ -121,6 +133,9 @@ export class FaceController {
         return;
       }
       case 'speak': {
+        // The node's own speaker drives the mouth from its envelope, anchored to the first audible sample (`applyTts`).
+        // A cmd.pet.speak for the same reply (or one that arrives while the node speaks) would drive it a second time.
+        if (this.ttsOwnsMouth(event.payload.id)) return;
         const envelope = speakEnvelope(event.payload.envelope);
         // `ts` is the emit time: the mouth starts then, never in the future (app.py speech_start).
         const start = Math.min(now, (event.startLocalMs - this.startMs) / 1000);
@@ -135,6 +150,42 @@ export class FaceController {
         return;
       }
     }
+  }
+
+  /**
+   * What the node's own speaker tells the face (MP-N16, `nodeEvents.tts`). `started` anchors the envelope to the first
+   * AUDIBLE sample on this phone's clock — it may lie a few ms in the past (the event took a moment to get here) or in
+   * the future (the speaker's timestamp runs ahead of the head): the mouth is silent until it, and exact after it, so it is
+   * deliberately not clamped to "now" like a `cmd.pet.speak`. A stop (barge-in) closes the mouth at once.
+   */
+  applyTts(event: TtsEvent): void {
+    const now = this.seconds();
+    switch (event.type) {
+      case 'started': {
+        this.ttsActive.set(event.utt, event.corr);
+        this.ttsCorrs = [...this.ttsCorrs.filter((c) => c !== event.corr), event.corr].slice(-TTS_CORR_KEEP);
+        this.motion.speak(speakEnvelope(event.envelope), (event.startedLocalMs - this.startMs) / 1000);
+        return;
+      }
+      case 'ended': {
+        this.ttsActive.delete(event.utt);
+        this.ttsHoldUntil = this.clock() + TTS_HOLD_MS;
+        // `done` lets the envelope run out; the next sentence's `started` replaces it. A cut sentence closes the mouth now.
+        if (event.state !== 'done' && this.ttsActive.size === 0) this.motion.speak([], now);
+        return;
+      }
+      case 'duck':
+        return; // the indicator strip pulses; the face itself does nothing
+    }
+  }
+
+  private ttsOwnsMouth(speakId: string): boolean {
+    return this.ttsActive.size > 0 || this.clock() < this.ttsHoldUntil || this.ttsCorrs.includes(speakId);
+  }
+
+  /** The strip's source: `(expression) → what to draw`. Read once per frame. */
+  setIndicatorSource(source: ((expression: string) => IndicatorView) | null): void {
+    this.indicatorSource = source;
   }
 
   /** The link state (`nodeEvents.link`): "PC offline" is shown while it says so, and only then. */
@@ -153,9 +204,18 @@ export class FaceController {
     this.fpsCap = cap;
   }
 
-  /** A mic level for the listening meter (no producer in Phase 1: the meter idles). */
+  /** A mic level for the listening meter, 0..1 (fed from the local microphone by `feedMicDb`). */
   setLevel(level: number): void {
     this.motion.setLevel(level, this.seconds());
+  }
+
+  /**
+   * The node microphone's level (dBFS power of the last ~30 ms) for the 5-bar meter of `listening`: the face reacts to
+   * the voice without a round trip to the PC (§6.3). Ignored in any other expression, so a polling timer can call it
+   * unconditionally.
+   */
+  feedMicDb(db: number): void {
+    if (this.current === 'listening' && !this.offline) this.setLevel(meterLevel(db));
   }
 
   /** The frame to draw now. */
@@ -170,6 +230,7 @@ export class FaceController {
       offline: this.offline,
       expression: this.current,
       intervalMs: 1000 / Math.min(thermalFps(this.current, this.thermal), this.fpsCap ?? Infinity),
+      indicators: this.indicatorSource ? this.indicatorSource(this.current) : null,
     };
   }
 }

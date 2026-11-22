@@ -11,7 +11,9 @@ Spec: Mate repo `docs/superpowers/specs/2026-11-21-mate-node-protocol.md` (§2�
 | `outbox.ts` | `node_outbox` SQL (write-before-send, replay, ack, collapse, caps) over a small `NodeDb`; `outbox.device.ts` binds expo-sqlite |
 | `configCache.ts` | config defaults, per-key apply with `rejected`, cache in the outbox DB's `node_meta` |
 | `status.ts` | §3.7 payload, 24 h charge stats, `fact.node.event` detection, the status loop |
-| `events.ts` | emitters for the other layers: `nodeEvents.face` (MP-N4 subscribes here), `.notify`, `.link`, `.config`, `.audio` (`audio.ctl`) |
+| `events.ts` | emitters for the other layers: `nodeEvents.face` (MP-N4 subscribes here), `.notify`, `.link`, `.config`, `.audio` (`audio.ctl`), `.tts` (the speaker: started + envelope, ended, duck) |
+| `tts.ts`, `tts.device.ts` | `NodeSpeakerBridge`: native speaker events → `nodeEvents.tts`, native-only frames → `channel.touch()`, the audio config → the speaker |
+| `indicators.ts`, `liveIndicators.ts` | the §6.3 indicator table as a pure function, and the state the face's strip reads once per frame |
 | `view.ts` | pure helpers for Settings and the in-app cards |
 | `socket.ts` | native OkHttp socket (bundled root CA) that hands the close CODE to the channel |
 | `NodeProvider.tsx`, `NodeNotifyHost.tsx`, `NodeSettingsCard.tsx` | React wiring, cards, the Settings «Mate node» card |
@@ -47,16 +49,51 @@ binds the native module. Split on purpose:
 * The app's wake-word listener and the node microphone arbitrate through `src/audio/micLock.ts`: the owner's dictation
   (`holdMic`) yields the node mic at once and gives it back after 3 s of quiet; while the node mic listens, the wake
   listener stays off (`nodeMicOn`).
-* The speaker (MP-N16) and the presence camera (MP-N17) are other cards: their fixtures are copied here, nothing else.
+* The speaker (MP-N16, below) is native too; the presence camera (MP-N17) is another card: its fixtures are copied here, nothing else.
+
+## The speaker (MP-N16, protocol 1.1)
+
+The PC speaks; the phone plays. `tts.begin|chunk|end|stop` (24 kHz PCM16 in JSON text frames) are routed by the native module
+**before** JS sees the socket text, and `tts.state` goes back the same way:
+
+    gateway ─ tts.* ─▶ HermesBackgroundModule.onMessage ─ looksLikeTts? ─▶ NodeSpeaker.onFrame ─▶ SpeakerEngine (pure, JVM-tested)
+                                      │ (key order is not a contract: "type" is searched, not prefix-matched) │ AudioTrack, USAGE_VOICE_COMMUNICATION,
+                                      └─ onNodeFrame (≈ every control frame, ≤ 4/s for chunks) ─▶ channel.touch()     │ MODE_IN_COMMUNICATION, built-in speaker
+    gateway ◀─ tts.state started|done|stopped|failed ◀──────────────────────────────────────────────────────────────┘ (the echo canceller's reference)
+                           └─ onNodeTts started{envelope, startedMs}|ended|duck ─▶ nodeEvents.tts ─▶ face mouth, indicator strip
+
+* **Queue and order:** sentences play in the order of their `tts.begin`, gapless through one `AudioTrack`; playback starts at
+  100 ms buffered or the whole sentence, whichever is first. The engine feeds the speaker ≤ 400 ms ahead of its head, so a flush
+  throws away little and a stop of ONE sentence rewinds the others (a sentence that was only buffered starts over, a partly played
+  one continues where it was).
+* **`started` is the first AUDIBLE sample** (the `AudioTrack` timestamp, converted to this phone's wall clock), not the time the
+  head was noticed: the mouth is anchored to it (`FaceController.applyTts`) and the PC's breaker needs it within 3 s. A speaker that
+  does not move for 1 s is reported `failed: no_output` so the PC falls back instead of staying silent.
+* **Barge-in (§4.7):** the mic gate opening while the speaker plays (`GateMachine.onOpen`, tts gate 0.6 / 150 ms) ducks the speaker
+  by `audio.duck_db` (−12 dB) at once and locally; `tts.stop` (the PC confirmed the owner) pauses and flushes in one call; with no
+  stop the volume ramps back after 1.5 s. A stop also ends the duck, so the next reply starts at full volume.
+* **No double voice:** the node route sends no `cmd.pet.speak`; if one arrives anyway while the node speaks, for the same reply
+  (`id` = correlation id) or within 1.5 s of a sentence, the face ignores it (`ttsOwnsMouth`). The PC-speaker fallback is untouched.
+* **Indicators (§6.3):** `indicators.ts` is the table as a pure function (one test per row); `liveIndicators.ts` keeps the facts;
+  `face/IndicatorStrip.tsx` draws the strip inside the face box, so on the desk it drifts with the face and burns in nowhere. It
+  does not look at config (`face.caption: false` hides the caption under the face, never the dots). The strip's caption is drawn
+  in the strip itself, not in the face's caption line. The local gate event (`onNodeAudio {type:'gate'}`) brightens the glyph within a
+  frame; the listening meter reads `nodeAudioLevelDb()` (last ≈30 ms, polled at 10 Hz while the expression is `listening`).
+* **Fail closed:** a closed socket stops the speaker at once (nothing can be reported any more); a destroyed JS runtime or switching
+  the node off silences it; `speaker` is declared in `node.hello` only in a build that has it. No consent flag (§6.1: playback only).
+* Needs `MODIFY_AUDIO_SETTINGS` (normal permission, from `plugins/with-node-sensors.js`). Volume is a software gain on the track
+  (`audio.volume`); the system call volume is left to the owner. Other audio on the phone is affected while a reply plays (§4.3).
+* Nothing is written to disk; sentence text and audio are never logged, and the `text` of `tts.begin` is dropped by the parser.
 
 ```bash
 npm run check-fixtures        # MANIFEST.sha256 vs files (36), and vs the Mate repo (MATE_REPO=…) when reachable
 npm run live:node             # the real NodeChannel against a real gateway on a test port (needs the Mate repo)
-npm run test:kotlin           # JUnit of the pure microphone logic (gate, chunker, queue, frames) on a JVM; no Gradle/SDK needed
+npm run test:kotlin           # JUnit of the pure Kotlin (microphone gate/chunker/queue/frames and the speaker's queue/stop/duck) on a JVM; no Gradle/SDK needed
 npm run live:node-audio       # the phone's real Kotlin gate -> the real gateway (protocol 1.1) -> a fake mate-voice-vad link;
+npm run live:node-speaker     # the phone's real Kotlin speaker engine (simulated real-time speaker) <- the real gateway: order, started/done, played_ms, barge-in stop, no text/path leaks
                               # LIVE_NODE_AUDIO_RAW=clip.raw LIVE_NODE_AUDIO_MODEL=…/silero_vad.onnx for a real clip + Silero
 ```
 
-Not covered by an automated run: the Android-only Kotlin (`NodeAudio.kt`, `NodeAudioService.kt`, the module glue) is
-type-checked against the platform jars but not executed without a device; AEC quality and a real foreground-service start
-from the desk activity are the hardware acceptance of the card.
+Not covered by an automated run: the Android-only Kotlin (`NodeAudio.kt`, `NodeAudioService.kt`, `NodeSpeaker.kt`, the module glue) is
+type-checked against the platform jars but not executed without a device; AEC quality, the echo return loss of the speaker route,
+the duck/stop latency on the real radio hop and a real foreground-service start from the desk activity are the hardware acceptance.
