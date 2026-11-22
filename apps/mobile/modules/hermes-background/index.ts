@@ -23,8 +23,13 @@ interface NativeHermesBackground {
   nodeAudioConfig?(config: Record<string, unknown>): void;
   nodeAudioSetSpeaking?(on: boolean): void;
   nodeAudioState?(): string;
+  /** Mate node speaker (MP-N16, optional). `tts.*` frames are played natively; JS sets the volume and hears states. */
+  nodeSpeakerConfig?(config: Record<string, unknown>): void;
+  nodeSpeakerStop?(reason: string): void;
+  /** Level of the last ~30 ms of the node microphone, dBFS (power); -120 when it is not listening. */
+  nodeAudioLevel?(): number;
   addListener(
-    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer' | 'onNodeAudio',
+    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer' | 'onNodeAudio' | 'onNodeTts' | 'onNodeFrame',
     handler: (body: Record<string, unknown>) => void,
   ): { remove: () => void };
 }
@@ -44,7 +49,18 @@ export interface NativeNodeStatus {
 export type NodeAudioNativeEvent =
   | { type: 'state'; state: string; reason?: string }
   | { type: 'dropped'; ms: number }
-  | { type: 'noisy'; gate_duty_10m: number; threshold: number };
+  | { type: 'noisy'; gate_duty_10m: number; threshold: number }
+  /** The phone's own gate opened or closed (≤ 100 ms after the voice): the face's mic glyph follows it (§6.3). */
+  | { type: 'gate'; open: boolean };
+
+/**
+ * What the native speaker tells JS (`onNodeTts`, MP-N16): when a sentence became audible (with its envelope and the
+ * time of the first audible sample on THIS phone's clock), when it ended, and the duck. Never audio, never text.
+ */
+export type NodeTtsNativeEvent =
+  | { type: 'started'; utt: string; corr: string; seq: number; startedMs: number; envelope: number[] }
+  | { type: 'ended'; utt: string; corr: string; state: 'done' | 'stopped' | 'failed'; playedMs: number; reason: string }
+  | { type: 'duck'; on: boolean };
 
 const native = requireOptionalNativeModule<NativeHermesBackground>('HermesBackground');
 
@@ -172,6 +188,42 @@ export const HermesBackground = {
   },
   onNodeAudio(handler: (e: NodeAudioNativeEvent) => void): (() => void) | undefined {
     return native?.addListener('onNodeAudio', (b) => handler(b as unknown as NodeAudioNativeEvent))?.remove;
+  },
+
+  // Mate node speaker (MP-N16). The `tts.*` frames are routed to the native speaker before JS sees the socket's text;
+  // `onNodeFrame` is the one light event JS gets for them, so the channel's `touch()` and its 65 s / 120 s rules still
+  // see that the PC is talking. False when the APK predates it (the node then does not declare `speaker`).
+  nodeSpeakerAvailable: native?.nodeSpeakerConfig != null,
+  nodeSpeakerConfig(config: Record<string, unknown>): void {
+    try {
+      native?.nodeSpeakerConfig?.(config);
+    } catch {
+      /* the next config carries it */
+    }
+  },
+  /** Silence the speaker now (the node is switched off). */
+  nodeSpeakerStop(reason: string): void {
+    try {
+      native?.nodeSpeakerStop?.(reason);
+    } catch {
+      /* nothing playing */
+    }
+  },
+  onNodeTts(handler: (e: NodeTtsNativeEvent) => void): (() => void) | undefined {
+    return native?.addListener('onNodeTts', (b) => handler(b as unknown as NodeTtsNativeEvent))?.remove;
+  },
+  /** A `tts.*` frame arrived natively (control frames always, back-to-back chunks at most 4 a second). */
+  onNodeFrame(handler: (socketId: number | null) => void): (() => void) | undefined {
+    return native?.addListener('onNodeFrame', (b) => handler(typeof b?.id === 'number' ? b.id : null))?.remove;
+  },
+  /** The node microphone's level over the last ~30 ms, dBFS (power); -120 when it is not listening. */
+  nodeAudioLevelDb(): number {
+    try {
+      const v = native?.nodeAudioLevel?.();
+      return typeof v === 'number' && Number.isFinite(v) ? v : -120;
+    } catch {
+      return -120;
+    }
   },
 
   // Desk mode (MP-N5). False when the APK predates it: the desk then keeps the software dim only.

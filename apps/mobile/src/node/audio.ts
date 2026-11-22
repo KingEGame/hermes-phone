@@ -57,6 +57,8 @@ export interface AudioDeps {
   emitEvent: (payload: NodeEventPayload) => void;
   /** The state changed: poke the status reporter and any UI. */
   onChange?: (state: MicState) => void;
+  /** The phone's own gate opened or closed (MP-N16): the face's mic glyph follows it within a frame. */
+  onGate?: (open: boolean) => void;
   /** The app's own wake listener must be off while the node listens (micLock). */
   setNodeMic?: (on: boolean) => void;
   log?: (line: string) => void;
@@ -87,6 +89,10 @@ export class NodeAudioController {
   private offNative: (() => void) | undefined;
   private disposed = false;
   private started = false;
+  /** Why the microphone is not wanted right now (`consent`, `quiet_hours`, `silent`, a pause reason, `yield`), or null. */
+  private why: string | null = null;
+  /** The phone's own gate is open (someone is talking): native tells us within a frame of it (§6.3). */
+  private gateOpen = false;
 
   constructor(private readonly deps: AudioDeps) {}
 
@@ -94,6 +100,14 @@ export class NodeAudioController {
   /** The microphone's state as this brain knows it. */
   state(): MicState {
     return this.st;
+  }
+
+  /**
+   * What the face's indicator strip needs about the microphone (voice spec §6.3): the state, why it is not listening, and
+   * whether the local gate is open. A gate that is open while the mic is not listening is not shown (it cannot be).
+   */
+  indicator(): { state: MicState; why: string | null; gate: boolean } {
+    return { state: this.st, why: this.why, gate: this.st === 'listening' && this.gateOpen };
   }
 
   /** `sensors_on.mic` of `fact.node.status`: true only while the native side is really listening (§6.2 rule 8). */
@@ -208,17 +222,21 @@ export class NodeAudioController {
             ? 'no_audio_feature' // an older gateway cannot take `audio.*`: never send what it would reject
             : null;
     if (off) {
+      this.why = off;
       this.release('stopped', off);
       return;
     }
     if (this.ctlPause) {
+      this.why = this.ctlPause;
       this.release('paused', this.ctlPause);
       return;
     }
     if (this.yielded) {
+      this.why = 'yield';
       this.release('yielded', 'yield');
       return;
     }
+    this.why = null;
     // From here the microphone is wanted — if the link and the gateway can take it.
     if (!this.live || (this.features?.audio ?? 0) < 1) return; // a short reconnect keeps a running mic; the 65 s rule ends it
     if (this.st === 'listening' || this.st === 'starting') {
@@ -284,6 +302,12 @@ export class NodeAudioController {
       this.deps.emitEvent({ kind: 'audio_gate_noisy', gate_duty_10m: clamp01(e.gate_duty_10m), threshold: clamp01(e.threshold) });
       return;
     }
+    if (e.type === 'gate') {
+      if (this.gateOpen === e.open) return;
+      this.gateOpen = e.open === true;
+      this.deps.onGate?.(this.gateOpen);
+      return;
+    }
     switch (e.state) {
       case 'listening':
         this.lastBlockedReason = null;
@@ -317,7 +341,10 @@ export class NodeAudioController {
   private setState(s: MicState): void {
     if (this.st === s) return;
     this.st = s;
-    if (s !== 'listening' && s !== 'starting') this.attachedId = null;
+    if (s !== 'listening' && s !== 'starting') {
+      this.attachedId = null;
+      this.gateOpen = false; // a new AudioRecord starts with a closed gate and says nothing until it opens
+    }
     this.deps.log?.(`mic ${s}`);
     const on = s === 'listening';
     if (on !== this.nodeMicFlag) {

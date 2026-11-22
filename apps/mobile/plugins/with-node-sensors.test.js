@@ -32,6 +32,12 @@ describe('node sensors plugin', () => {
     assert.ok(p.includes('android.permission.FOREGROUND_SERVICE_MICROPHONE'));
   });
 
+  it('adds MODIFY_AUDIO_SETTINGS for the speaker route (MP-N16), once', () => {
+    const p = perms(addNodeSensors(manifest()));
+    assert.ok(p.includes('android.permission.MODIFY_AUDIO_SETTINGS'));
+    assert.equal(p.filter((n) => n === 'android.permission.MODIFY_AUDIO_SETTINGS').length, 1);
+  });
+
   it('is idempotent and does not double a permission the expo-audio plugin already added', () => {
     const m = manifest();
     m.manifest['uses-permission'].push({ $: { 'android:name': 'android.permission.RECORD_AUDIO' } });

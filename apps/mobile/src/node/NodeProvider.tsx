@@ -23,16 +23,20 @@ import { loadHub } from '../bridge/pairing';
 import { deviceKV } from '../bridge/pairing.device';
 import { liveDesk } from '../desk/liveDesk';
 import { micBusy, setNodeMic, subscribeMic } from '../audio/micLock';
+import { liveFace } from '../face/liveFace';
 import { NodeAudioController } from './audio';
 import { nativeAudio } from './audio.device';
 import { NodeChannel, systemClock, type AnswerResult } from './channel';
 import { metaConfigStore } from './configCache';
 import { nodeEvents, type LinkInfo } from './events';
+import { liveIndicators } from './liveIndicators';
 import { NodeNotifyHost } from './NodeNotifyHost';
 import { NodeOutbox, TOPIC_EVENT, TOPIC_STATUS } from './outbox';
 import { openNodeDb } from './outbox.device';
-import { isNodeId, nodeUrl, MIC_CAPABILITY, type StatusPayload } from './protocol';
+import { isNodeId, nodeUrl, MIC_CAPABILITY, SPEAKER_CAPABILITY, type StatusPayload } from './protocol';
 import { openNodeSocket } from './socket';
+import { nativeSpeaker } from './tts.device';
+import { NodeSpeakerBridge } from './tts';
 import { StatusReporter, parseStartReason, type NativeSnapshot, type StatusInput } from './status';
 import { EMPTY_CARDS, cardTitle, notifyKey, reduceCards, uiState, type CardAction, type CardState, type NodeUiState } from './view';
 
@@ -139,8 +143,27 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
               return d.getHours() * 60 + d.getMinutes();
             },
             emitEvent: (payload) => void channel.emit(TOPIC_EVENT, payload),
-            onChange: () => reporter.poke(),
+            onChange: () => {
+              reporter.poke();
+              pushMicIndicator();
+            },
+            onGate: (open) => liveIndicators.setGate(open), // the glyph follows the phone's own gate within a frame (§6.3)
             setNodeMic,
+          })
+        : null;
+      // The face's indicator strip: what the microphone is doing and why (voice spec §6.3). Cheap; also called every second.
+      const pushMicIndicator = () => {
+        const i = audio?.indicator();
+        liveIndicators.setMic({ present: audio !== null, state: i?.state ?? 'stopped', why: i?.why ?? null, gate: i?.gate ?? false });
+      };
+      // The node speaker (MP-N16): plays `tts.*` natively; JS only hears when a sentence became audible and keeps the
+      // channel's "the PC is talking" clock honest for frames that never reach it.
+      const speaker: NodeSpeakerBridge | null = nativeSpeaker.available
+        ? new NodeSpeakerBridge({
+            native: nativeSpeaker,
+            events: nodeEvents,
+            touch: (id) => channel.touch(id),
+            config: () => channel.getConfig(),
           })
         : null;
       const channel: NodeChannel = new NodeChannel({
@@ -151,9 +174,9 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         outbox,
         config: metaConfigStore(outbox),
         device: { appVersion: appVersion(), build, display: screenInfo() },
-        // `mic` is declared only by a build that has the native microphone; the gateway still answers NOT_ENABLED
-        // until the owner's consent is in the config (§2.8).
-        extraCapabilities: audio ? [MIC_CAPABILITY] : [],
+        // `mic` / `speaker` are declared only by a build that has the native part; the gateway still answers NOT_ENABLED
+        // for the microphone until the owner's consent is in the config (§2.8). The speaker needs no consent (§6.1).
+        extraCapabilities: [...(audio ? [MIC_CAPABILITY] : []), ...(speaker ? [SPEAKER_CAPABILITY] : [])],
         sensors: audio?.sensors,
         // The best address first (what the bridge socket uses), then the PC's other known ones, two tries each.
         url: (attempt) => {
@@ -221,11 +244,34 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         if (l.kind === 'live') reporter.poke();
         audio?.onLink(l);
       });
-      const offConfig = nodeEvents.config.on((c) => audio?.onConfig(c.previous, c.config));
-      const offCtl = nodeEvents.audio.on((e) => audio?.onCtl(e));
-      const offMic = subscribeMic(() => audio?.onMicChange());
+      const offConfig = nodeEvents.config.on((c) => {
+        audio?.onConfig(c.previous, c.config);
+        speaker?.onConfig(c.config);
+        pushMicIndicator();
+      });
+      const offCtl = nodeEvents.audio.on((e) => {
+        audio?.onCtl(e);
+        pushMicIndicator();
+      });
+      const offMic = subscribeMic(() => {
+        audio?.onMicChange();
+        pushMicIndicator();
+      });
       // Quiet hours begin and end on the clock, not on an event: one cheap look per second.
-      const audioTick = audio ? setInterval(() => audio.tick(), 1000) : null;
+      const audioTick = audio
+        ? setInterval(() => {
+            audio.tick();
+            pushMicIndicator();
+          }, 1000)
+        : null;
+      // The listening meter of the face follows the LOCAL microphone level (no round trip to the PC, §6.3): ten looks a
+      // second, and only while the face is in `listening` (the native call is skipped otherwise).
+      const meterTick = audio
+        ? setInterval(() => {
+            const face = liveFace();
+            if (face.expression === 'listening') face.feedMicDb(HermesBackground.nodeAudioLevelDb());
+          }, 100)
+        : null;
       const offNotify = nodeEvents.notify.on((e) => {
         dispatchCards(e);
         if (e.type === 'tell') {
@@ -275,6 +321,8 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       liveDesk.setConfig(channel.getConfig());
       reporter.start();
       audio?.start();
+      speaker?.start();
+      pushMicIndicator();
       drain();
 
       teardown = () => {
@@ -283,7 +331,10 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         offCtl();
         offMic();
         if (audioTick) clearInterval(audioTick);
+        if (meterTick) clearInterval(meterTick);
         audio?.dispose(); // switching the node off releases the microphone with it
+        speaker?.dispose(); // ... and silences the speaker
+        liveIndicators.reset(); // no glyph for a node that is off
         offNotify();
         offAnswer?.();
         offApp.remove();

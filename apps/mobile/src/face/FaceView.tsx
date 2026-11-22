@@ -12,9 +12,11 @@ import Svg, { Circle, Defs, Ellipse, G, Line, Mask, Polygon, RadialGradient, Rec
 import type { DrawList } from './draw';
 import { BG } from './render';
 import { toSvg, type SvgNode } from './svg';
+import { IndicatorStrip } from './IndicatorStrip';
+import type { IndicatorView } from '../node/indicators';
 
 export interface FaceSource {
-  frame(): { list: DrawList; caption: string; offline?: boolean; intervalMs: number };
+  frame(): { list: DrawList; caption: string; offline?: boolean; intervalMs: number; indicators?: IndicatorView | null };
 }
 
 const COMPONENTS: Record<SvgNode['tag'], React.ComponentType<any>> = {
@@ -88,6 +90,7 @@ export function FaceView({ source, size, paused = false, caption = true }: FaceV
             <Text style={styles.markText}>PC offline</Text>
           </View>
         ) : null}
+        {frame.indicators ? <IndicatorStrip view={frame.indicators} faceSize={size} /> : null}
       </View>
       {caption ? (
         <View style={styles.caption}>
