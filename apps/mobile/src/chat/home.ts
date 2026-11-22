@@ -6,7 +6,7 @@
  * so opening the app costs no extra round-trips and also works from the last copy while offline.
  */
 import { approvalsFor, type MirrorState } from '../bridge/mirror';
-import type { ApprovalRequest, Session } from '../bridge/types';
+import type { ApprovalRequest, CronJob, KanbanTask, Session } from '../bridge/types';
 import { isExpired } from './actions';
 import { sessionBadge } from './status';
 
@@ -124,4 +124,108 @@ export function projectRibbon(st: MirrorState, now = Date.now()): ProjectTile[] 
 export function projectLine(tile: ProjectTile): string {
   const chats = tile.total === 1 ? '1 чат' : `${tile.total} ${tile.total < 5 ? 'чата' : 'чатов'}`;
   return tile.active > 0 ? `${chats} · ${tile.active} работает` : chats;
+}
+
+// ── PC widgets: the two reads Home makes on its own (`/v1/cron`, `/v1/kanban`) ──────────────────
+//
+// Everything above is derived from what the socket already mirrors, so it is free. These two
+// sections are the exception: the PC's scheduler and dispatcher have no socket frame of their own,
+// so Home reads them directly — once, behind a TTL, only while the PC is reachable. The selectors
+// below are pure so the section contents can be pinned without a device, and `dueSections` is the
+// one place that decides whether a focus costs zero, one or two requests.
+
+/** How long one widget's answer is trusted before the next focus re-reads it. */
+export const HOME_WIDGET_TTL_MS = 30_000;
+
+/**
+ * A stamp older than this is not "the next run" — the PC recomputes `next_run_at` on every
+ * scheduler tick, so a stamp hours in the past means the scheduler is not ticking (asleep, paused
+ * between ticks). Showing it first would promise a run the PC is not about to make.
+ */
+const JOB_STALE_MS = 6 * 60 * 60 * 1000;
+
+const jobAt = (job: CronJob): number => (job.next_run_at ? Date.parse(job.next_run_at) : NaN);
+
+/**
+ * «Ближайшие задания»: enabled jobs with a next run, soonest first, capped.
+ *
+ * Disabled and paused jobs are the PC's own decision and never appear. A stamp just behind `now`
+ * stays — the scheduler fires due jobs on its next tick, so "due now" is the truth, not a gap.
+ * Unparseable and long-stale stamps are dropped rather than sorted to the top.
+ */
+export function upcomingJobs(items: readonly CronJob[], now = Date.now(), limit = 3): CronJob[] {
+  return items
+    .filter((j) => j.enabled && !j.paused_at)
+    .map((j) => ({ job: j, at: jobAt(j) }))
+    .filter((x) => Number.isFinite(x.at) && x.at > now - JOB_STALE_MS)
+    .sort((a, b) => a.at - b.at || a.job.name.localeCompare(b.job.name) || a.job.id.localeCompare(b.job.id))
+    .slice(0, Math.max(0, limit))
+    .map((x) => x.job);
+}
+
+const isoStamp = (value: string | null): number => {
+  const t = value ? Date.parse(value) : NaN;
+  return Number.isFinite(t) ? t : 0;
+};
+
+/** The two statuses that mean "the dispatcher is on it" — everything else is a queue, not a widget. */
+export const HOME_ACTIVE_STATUSES: readonly string[] = ['running', 'review'];
+
+/**
+ * «Активные задачи»: cards the PC is working or that wait for review, most important first
+ * (`priority desc`, then newest audit stamp), capped. Ties fall back to the id so the order is
+ * stable between two reads of the same board.
+ */
+export function activeCards(items: readonly KanbanTask[], limit = 3): KanbanTask[] {
+  return items
+    .filter((t) => HOME_ACTIVE_STATUSES.includes(t.status))
+    .sort(
+      (a, b) =>
+        (b.priority ?? 0) - (a.priority ?? 0) ||
+        isoStamp(b.updated_at) - isoStamp(a.updated_at) ||
+        a.id.localeCompare(b.id),
+    )
+    .slice(0, Math.max(0, limit));
+}
+
+/** When each widget was last read successfully; `null` = never (this screen, this PC). */
+export interface WidgetStamps {
+  cron: number | null;
+  kanban: number | null;
+}
+
+/** True when a stamp is missing, expired, or from the future (a clock that jumped backwards). */
+const stale = (at: number | null, now: number, ttlMs: number): boolean => at == null || now < at || now - at >= ttlMs;
+
+/**
+ * Which widgets a focus has to read: none while both answers are fresh, one when only one is, two
+ * on a cold start. Capping the total at two requests per focus starts here.
+ */
+export function dueSections(
+  stamps: WidgetStamps,
+  now = Date.now(),
+  ttlMs = HOME_WIDGET_TTL_MS,
+): { cron: boolean; kanban: boolean } {
+  return { cron: stale(stamps.cron, now, ttlMs), kanban: stale(stamps.kanban, now, ttlMs) };
+}
+
+/**
+ * «через 12 мин» / «через 4 ч» / «сейчас» — the PC's own `next_run_at` as a distance.
+ *
+ * Home speaks Russian while the automation screen keeps the scheduler's English badges; this is
+ * the one place the dashboard turns a stamp into words, so a row cannot disagree with the section
+ * title. `null` when the stamp is missing or unparseable — the caller then shows the schedule only.
+ */
+export function whenLabel(iso: string | null | undefined, now = Date.now()): string | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return null;
+  const s = Math.round((t - now) / 1000);
+  if (s <= 0) return 'сейчас';
+  if (s < 60) return `через ${s} с`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `через ${m} мин`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `через ${h} ч`;
+  return `через ${Math.round(h / 24)} дн`;
 }

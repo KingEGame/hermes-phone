@@ -5,19 +5,21 @@ import { HermesSpeech } from '../../modules/hermes-speech';
 import type { MirrorState } from '../bridge/mirror';
 import { matchesWakeWord, wakeTarget } from '../chat/conversation';
 import { micBusy } from '../audio/micLock';
-import type { RootStackParamList } from './types';
+import { startWakeListening } from '../speech/wake';
+import type { RootTabParamList } from './types';
 
 /**
  * «Привет, Гермес» — an optional, off-by-default listener that starts a dialogue without a tap.
  *
  * It runs only while the app is open and in the foreground: recognition is the phone's own speech
- * service asked for `EXTRA_PREFER_OFFLINE` (`HermesSpeech.startLocal`), and the phrase is matched
- * here on the phone. While it listens, Android shows the microphone indicator in the status bar and
- * the recognizer keeps the audio path awake — that is the battery cost Settings warns about. The
- * listener stands down whenever another part of the app holds the mic (dictation, a dialogue).
+ * service asked for `EXTRA_PREFER_OFFLINE` (`HermesSpeech.startLocal`) in the language chosen in
+ * Settings → Dictation, and the phrase is matched here on the phone. While it listens, Android shows
+ * the microphone indicator in the status bar and the recognizer keeps the audio path awake — that is
+ * the battery cost Settings warns about. The listener stands down whenever another part of the app
+ * holds the mic (dictation, a dialogue).
  */
 export function useWakeWord(
-  nav: NavigationContainerRef<RootStackParamList>,
+  nav: NavigationContainerRef<RootTabParamList>,
   opts: { enabled: boolean; mirror: MirrorState; ready: boolean },
 ): void {
   const { enabled, mirror, ready } = opts;
@@ -41,7 +43,8 @@ export function useWakeWord(
       const target = wakeTarget(mirrorRef.current);
       if (!target) return false;
       if (!nav.isReady()) return false;
-      nav.navigate('Chat', { ...target, conversation: Date.now() });
+      // The chat lives in the Чаты tab's stack: name the tab, then the screen inside it.
+      nav.navigate('Sessions', { screen: 'Chat', params: { ...target, conversation: Date.now() } });
       return true;
     };
 
@@ -52,7 +55,9 @@ export function useWakeWord(
         timer = setTimeout(tick, 2000);
         return;
       }
-      if (!HermesSpeech.startLocal()) timer = setTimeout(tick, 3000);
+      // The recognizer is opened in the language chosen in Settings → Dictation (wake word included:
+      // a hidden switch to the phone's locale is exactly the surprise the setting removes).
+      if (!startWakeListening(HermesSpeech)) timer = setTimeout(tick, 3000);
     };
 
     const schedule = (ms: number) => {

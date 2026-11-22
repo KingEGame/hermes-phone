@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { SlashCommand } from '../bridge/types';
 import { matchCommands, parseDraft } from '../chat/slash';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 interface Props {
   draft: string;
@@ -15,6 +15,8 @@ interface Props {
  * what the desktop composer offers. With `"/model "` typed, the command's subcommands are offered.
  */
 export function SlashPalette({ draft, commands, onPick }: Props) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const parsed = useMemo(() => parseDraft(draft), [draft]);
   const rows = useMemo(() => matchCommands(commands, parsed), [commands, parsed]);
   if (!parsed || !rows.length) return null;
@@ -42,7 +44,7 @@ export function SlashPalette({ draft, commands, onPick }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   wrap: {
     maxHeight: 232,
     backgroundColor: colors.surface,

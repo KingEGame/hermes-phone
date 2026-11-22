@@ -9,7 +9,7 @@ import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { RefreshCw } from 'lucide-react-native';
 import type { KanbanBoard } from '../../bridge/types';
-import { colors, radii, spacing, type, weight } from '../../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../../theme';
 
 interface Props {
   boards: KanbanBoard[];
@@ -23,6 +23,8 @@ interface Props {
 }
 
 export function BoardHeader({ boards, active, total, refreshing, onPick, onRefresh }: Props) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const activeBoard = boards.find((b) => b.slug === active);
   const lead = active
     ? `${total} ${total === 1 ? 'card' : 'cards'} on “${activeBoard?.name ?? active}”. `
@@ -68,7 +70,7 @@ export function BoardHeader({ boards, active, total, refreshing, onPick, onRefre
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   top: { paddingHorizontal: spacing.md, paddingTop: spacing.md, gap: spacing.sm },
   topRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
   lead: { flex: 1, fontSize: type.meta, color: colors.muted, lineHeight: 18 },

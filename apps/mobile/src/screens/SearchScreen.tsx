@@ -11,8 +11,9 @@ import { describeError } from '../bridge/errors';
 import { relativeTime, sourceLabel } from '../bridge/format';
 import type { Role, SearchHit } from '../bridge/types';
 import type { ScreenProps } from '../navigation/types';
+import { tabBarOf } from '../navigation/crossTab';
 import { groupSearchHits, snippetSpans, type SearchGroup } from '../search/results';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 const DEBOUNCE_MS = 350;
 /** One page is enough for the phone: the PC already ranks by relevance across all sessions. */
@@ -26,6 +27,8 @@ const ROLE_LABEL: Record<Role, string> = {
 };
 
 export function SearchScreen({ navigation }: ScreenProps<'Search'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -74,10 +77,14 @@ export function SearchScreen({ navigation }: ScreenProps<'Search'>) {
   const typed = query.trim();
 
   const openHit = (group: SearchGroup) => {
-    navigation.navigate('Chat', {
-      sessionId: group.sessionId,
-      title: group.title,
-      project: group.project?.name,
+    // Chat lives in the Чаты tab's stack; from Search (Home's stack) it is one tab over.
+    tabBarOf(navigation)?.navigate('Sessions', {
+      screen: 'Chat',
+      params: {
+        sessionId: group.sessionId,
+        title: group.title,
+        project: group.project?.name,
+      },
     });
   };
 
@@ -199,7 +206,7 @@ export function SearchScreen({ navigation }: ScreenProps<'Search'>) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   searchBar: {
     flexDirection: 'row',

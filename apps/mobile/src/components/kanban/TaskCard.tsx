@@ -16,19 +16,19 @@ import {
   updatedLabel,
   type PriorityTone,
 } from '../../kanban/format';
-import { colors, radii, spacing, type, weight } from '../../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../../theme';
 
-const PRIORITY_FG: Record<PriorityTone, string> = {
+const priorityFg = (colors: Palette): Record<PriorityTone, string> => ({
   high: colors.dangerText,
   medium: colors.warnText,
   low: colors.muted,
-};
+});
 
-const PRIORITY_BG: Record<PriorityTone, string> = {
+const priorityBg = (colors: Palette): Record<PriorityTone, string> => ({
   high: colors.dangerSoft,
   medium: colors.warnSoft,
   low: colors.surfaceMuted,
-};
+});
 
 interface Props {
   task: KanbanTask;
@@ -38,6 +38,8 @@ interface Props {
 }
 
 export function TaskCard({ task, now, onOpen }: Props) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const priority = priorityLabel(task.priority);
   const tone = priorityTone(task.priority);
   const links = linksLabel(task);
@@ -64,8 +66,8 @@ export function TaskCard({ task, now, onOpen }: Props) {
       {priority || links || comments ? (
         <View style={styles.badges}>
           {priority && tone ? (
-            <View style={[styles.badge, { backgroundColor: PRIORITY_BG[tone] }]} testID={`kanban-priority-${task.id}`}>
-              <Text style={[styles.badgeText, { color: PRIORITY_FG[tone] }]}>{priority}</Text>
+            <View style={[styles.badge, { backgroundColor: priorityBg(colors)[tone] }]} testID={`kanban-priority-${task.id}`}>
+              <Text style={[styles.badgeText, { color: priorityFg(colors)[tone] }]}>{priority}</Text>
             </View>
           ) : null}
           {links ? (
@@ -90,7 +92,7 @@ export function TaskCard({ task, now, onOpen }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   card: { backgroundColor: colors.surface, borderRadius: radii.sm, padding: spacing.sm, gap: 4 },
   cardPressed: { backgroundColor: colors.surfaceMuted },
   title: { fontSize: type.body, color: colors.text, fontWeight: weight.semibold, lineHeight: 22 },

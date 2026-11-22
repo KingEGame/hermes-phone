@@ -21,6 +21,7 @@ import {
   ChevronRight,
   FileText,
   GitBranch,
+  HelpCircle,
   ImageIcon,
   Mic,
   Paperclip,
@@ -66,8 +67,9 @@ import {
 } from '../chat/conversation';
 import { ConversationOverlay } from '../components/ConversationOverlay';
 import type { ScreenProps } from '../navigation/types';
+import { tabBarOf } from '../navigation/crossTab';
 import { formatClock, formatMessageTime } from '../chat/format';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 type MediaSource = (path: string) => { uri: string; headers: Record<string, string> };
 
@@ -78,6 +80,8 @@ type Row =
   | { kind: 'voice'; key: string; voice: VoiceReply };
 
 export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
   const { mirror } = bridge;
   const insets = useSafeAreaInsets();
@@ -556,21 +560,36 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
           </Text>
         </View>
       ),
-      headerRight: () =>
-        canSend || session ? (
+      headerRight: () => (
+        <View style={styles.hActions}>
+          {/* The reference lives in the Settings tab's stack, so the tap names both the tab and the
+              screen inside it; a bare navigate would stop at the tab bar. Read-only, so it is offered
+              even before the chat can send. */}
           <Pressable
-            style={({ pressed }) => [styles.modelPill, pressed && { backgroundColor: colors.accentSoft }]}
-            onPress={() => setModelSheet(true)}
-            testID="chat-model"
-            accessibilityLabel="Choose model for this chat"
+            style={({ pressed }) => [styles.hIcon, pressed && { backgroundColor: colors.accentSoft }]}
+            onPress={() => tabBarOf(navigation)?.navigate('Settings', { screen: 'Commands' })}
+            hitSlop={6}
+            testID="chat-commands"
+            accessibilityLabel="Справочник слэш-команд"
           >
-            <Sparkles size={13} color={colors.accent} />
-            <Text style={styles.modelPillText} numberOfLines={1}>
-              {shortModel(currentModel) || 'Model'}
-            </Text>
-            <ChevronDown size={12} color={colors.accent} />
+            <HelpCircle size={18} color={colors.accent} />
           </Pressable>
-        ) : null,
+          {canSend || session ? (
+            <Pressable
+              style={({ pressed }) => [styles.modelPill, pressed && { backgroundColor: colors.accentSoft }]}
+              onPress={() => setModelSheet(true)}
+              testID="chat-model"
+              accessibilityLabel="Choose model for this chat"
+            >
+              <Sparkles size={13} color={colors.accent} />
+              <Text style={styles.modelPillText} numberOfLines={1}>
+                {shortModel(currentModel) || 'Model'}
+              </Text>
+              <ChevronDown size={12} color={colors.accent} />
+            </Pressable>
+          ) : null}
+        </View>
+      ),
     });
   }, [navigation, session, route.params.title, route.params.project, currentModel, canSend]);
 
@@ -861,6 +880,8 @@ function shortModel(model: string): string {
 }
 
 function WorkingRow() {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   return (
     <View style={styles.workingRow}>
       <ActivityIndicator size="small" color={colors.accent} />
@@ -885,6 +906,8 @@ function RowView({
   /** Present when this chat belongs to a project: a `git diff` tool row gets its «Показать». */
   onShowDiff?: (path: string | null) => void;
 }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   if (row.kind === 'notice') {
     return (
       <View style={styles.notice}>
@@ -993,6 +1016,7 @@ function MediaStrip({
   media: NonNullable<Message['media']>;
   mediaSource: MediaSource;
 }) {
+  const styles = useThemedStyles(makeStyles);
   const images = media.filter((m) => m.kind === 'image');
   const others = media.filter((m) => m.kind !== 'image');
   return (
@@ -1023,6 +1047,8 @@ function MediaStrip({
  * so the PC's /v1/media answers like any other file fetch.
  */
 function VoicePlayer({ source, label }: { source: { uri: string; headers: Record<string, string> }; label?: string }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const player = useAudioPlayer(source);
   const status = useAudioPlayerStatus(player);
   const duration = status.duration > 0 ? status.duration : 0;
@@ -1061,6 +1087,8 @@ function VoicePlayer({ source, label }: { source: { uri: string; headers: Record
 }
 
 function ReasoningBlock({ text }: { text: string }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const [open, setOpen] = useState(false);
   return (
     <Pressable onPress={() => setOpen((v) => !v)} style={styles.reasoning} accessibilityLabel="Toggle reasoning">
@@ -1082,6 +1110,8 @@ function ToolsRow({
   onOpenArtifact: (path: string) => void;
   onShowDiff?: (path: string | null) => void;
 }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const [open, setOpen] = useState(false);
   const detail = row.calls.length > 0;
   return (
@@ -1177,11 +1207,13 @@ function prettyArgs(raw: string): string {
   return raw;
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   fill: { flex: 1 },
   hTitle: { fontSize: type.body, fontWeight: weight.semibold, color: colors.text },
   hSub: { fontSize: type.meta, color: colors.muted },
+  hActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.xxs },
+  hIcon: { padding: 6, borderRadius: radii.pill },
   modelPill: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -3,7 +3,7 @@ import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, TextInput, Vi
 import { AlertTriangle, ShieldCheck } from 'lucide-react-native';
 import type { ApprovalRequest } from '../bridge/types';
 import { isExpired, timeLeft } from '../chat/actions';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 interface Props {
   approval: ApprovalRequest;
@@ -19,6 +19,8 @@ const OTHER = '__other__';
  * question. Buttons are exactly the ones the gateway offered — labels and styles come from it.
  */
 export function ApprovalCard({ approval, online, onResolve }: Props) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [otherText, setOtherText] = useState('');
@@ -133,7 +135,7 @@ export function ApprovalCard({ approval, online, onResolve }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   card: {
     backgroundColor: colors.warnSoft,
     borderRadius: radii.md,

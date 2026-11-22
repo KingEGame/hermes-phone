@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Mic, PhoneOff, Sparkles, Volume2 } from 'lucide-react-native';
 import { PHASE_LABEL, type ConversationPhase, type ConversationState } from '../chat/conversation';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 /**
  * «Разговор» — the screen the dialogue happens on. One pulsing ring says what the phone is doing
@@ -10,13 +10,15 @@ import { colors, radii, spacing, type, weight } from '../theme';
  * «Выйти из разговора»: everything else is voice.
  */
 
-const RING: Record<Exclude<ConversationPhase, 'idle'>, { color: string; ms: number; icon: typeof Mic }> = {
+const makeRing = (
+  colors: Palette,
+): Record<Exclude<ConversationPhase, 'idle'>, { color: string; ms: number; icon: typeof Mic }> => ({
   listening: { color: colors.accent, ms: 2200, icon: Mic },
   // Amber only while Hermes is the one busy: the colour says "not your turn yet".
   thinking: { color: colors.warn, ms: 1200, icon: Sparkles },
   // Back to the calm accent for speech — same voice as the user's own turns, faster pulse.
   speaking: { color: colors.accent, ms: 1600, icon: Volume2 },
-};
+});
 
 export function ConversationOverlay({
   state,
@@ -25,8 +27,11 @@ export function ConversationOverlay({
   state: ConversationState;
   onExit: () => void;
 }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const phase = state.phase;
-  const ring = phase === 'idle' ? RING.listening : RING[phase];
+  const rings = makeRing(colors);
+  const ring = phase === 'idle' ? rings.listening : rings[phase];
   const pulse = useRef(new Animated.Value(0)).current;
 
   // One pulse per phase: the tempo tells «думаю» from «слушаю» without reading anything.
@@ -84,7 +89,7 @@ export function ConversationOverlay({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: {
     position: 'absolute',
     top: 0,

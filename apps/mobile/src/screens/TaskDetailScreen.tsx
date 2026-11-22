@@ -13,23 +13,25 @@ import { describeError } from '../bridge/errors';
 import type { KanbanTaskDetail } from '../bridge/types';
 import { linksLabel, priorityLabel, priorityTone, statusLabel, statusTone, updatedLabel, type KanbanTone, type PriorityTone } from '../kanban/format';
 import type { ScreenProps } from '../navigation/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
-const TONE: Record<KanbanTone, { bg: string; fg: string }> = {
+const toneMap = (colors: Palette): Record<KanbanTone, { bg: string; fg: string }> => ({
   running: { bg: colors.accentSoft, fg: colors.successText },
   blocked: { bg: colors.dangerSoft, fg: colors.dangerText },
   attention: { bg: colors.warnSoft, fg: colors.warnText },
   done: { bg: colors.successSoft, fg: colors.successText },
   neutral: { bg: colors.surfaceMuted, fg: colors.muted },
-};
+});
 
-const PRIORITY_FG: Record<PriorityTone, string> = {
+const priorityFg = (colors: Palette): Record<PriorityTone, string> => ({
   high: colors.dangerText,
   medium: colors.warnText,
   low: colors.muted,
-};
+});
 
 export function TaskDetailScreen({ navigation, route }: ScreenProps<'TaskDetail'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
   const { board, taskId } = route.params;
   const [detail, setDetail] = useState<KanbanTaskDetail | null>(null);
@@ -60,9 +62,9 @@ export function TaskDetailScreen({ navigation, route }: ScreenProps<'TaskDetail'
 
   const now = Date.now();
   const task = detail?.task;
-  const tone = TONE[statusTone(task?.status ?? '')];
+  const tone = toneMap(colors)[statusTone(task?.status ?? '')];
   const priority = task ? priorityLabel(task.priority) : null;
-  const priorityColor = priority ? PRIORITY_FG[priorityTone(task?.priority) ?? 'low'] : colors.muted;
+  const priorityColor = priority ? priorityFg(colors)[priorityTone(task?.priority) ?? 'low'] : colors.muted;
   const links = task ? linksLabel(task) : null;
 
   const openTask = (id: string, title?: string) => {
@@ -208,7 +210,7 @@ export function TaskDetailScreen({ navigation, route }: ScreenProps<'TaskDetail'
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   body: { padding: spacing.md, gap: spacing.sm, paddingBottom: spacing.xxl },
   banner: {

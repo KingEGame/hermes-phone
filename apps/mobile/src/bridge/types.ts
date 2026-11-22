@@ -182,6 +182,16 @@ export interface SetModelResponse {
   chatId: string;
 }
 
+/** `POST /v1/theme` — the PC remembered this phone's pick in its own `settings.json`. */
+export interface SetThemeResponse {
+  ok: boolean;
+  /** The id the PC now reports as selected (the one that was sent). */
+  current: string;
+  themeId: string;
+  /** ISO-8601 UTC stamp of the write, so a watcher can tell a fresh pick from an old file. */
+  updatedAt: string;
+}
+
 export interface MessagesPage {
   sessionId: string;
   status: 'working' | 'idle';
@@ -481,6 +491,19 @@ export interface WsServerHello {
 export interface WsStatusSnapshot {
   type: 'status.snapshot';
   working: string[];
+  /** The PC's dashboard theme id, so a freshly connected phone starts on it (see `WsThemeChanged`). */
+  theme?: string;
+}
+
+/**
+ * The PC's dashboard theme changed while this phone is connected. `theme` is the PC's own id
+ * (Hermes Teal, Midnight, Ember, …); the app maps it onto the nearest local palette
+ * (`src/theme/pc.ts`) and applies it live — no restart, no re-pair.
+ */
+export interface WsThemeChanged {
+  type: 'theme.changed';
+  theme: string;
+  at: string;
 }
 export interface WsMessageCreated {
   type: 'message.created';
@@ -603,6 +626,7 @@ export type WsServerEvent =
   | WsVoiceReply
   | WsServerHello
   | WsStatusSnapshot
+  | WsThemeChanged
   | WsMessageCreated
   | WsSessionUpdated
   | WsPong

@@ -4,7 +4,7 @@ import { FileText, X } from 'lucide-react-native';
 import type { BridgeClient } from '../bridge/client';
 import { fileName, isImagePath } from '../bridge/artifacts';
 import { describeError } from '../bridge/errors';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 /**
  * One file a tool call pointed at: images straight through `Image` (auth header), everything else
@@ -19,6 +19,8 @@ export function ArtifactSheet({
   client: BridgeClient;
   onClose: () => void;
 }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const image = isImagePath(path);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -98,7 +100,7 @@ export function ArtifactSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.32)', justifyContent: 'flex-end' },
   sheet: {
     height: '86%',

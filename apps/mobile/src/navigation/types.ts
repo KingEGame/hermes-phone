@@ -1,3 +1,4 @@
+import type { NavigatorScreenParams } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { QuickAction } from './quick';
 
@@ -15,6 +16,8 @@ export type RootStackParamList = {
   Search: undefined;
   /** «Память»: what Hermes already knows about X — read-only search over the brain vault. */
   Memory: undefined;
+  /** «Команды»: the PC's slash-command registry — grouped, searchable, tap copies a command. */
+  Commands: undefined;
   Projects: undefined;
   Project: { slug: string; name?: string };
   /** «Изменения»: uncommitted files of a project folder (`GET /v1/git/status` + `/v1/git/diff`). */
@@ -44,3 +47,33 @@ export type RootStackParamList = {
 };
 
 export type ScreenProps<K extends keyof RootStackParamList> = NativeStackScreenProps<RootStackParamList, K>;
+
+/**
+ * The tab bar at the root of the app: five tabs, each a stack of its own.
+ *
+ * `RootStackParamList` above stays the flat list of every screen (it is what a screen's `navigation`
+ * prop is typed with); these five lists say which stack a screen actually lives in, so a link or a
+ * «open that chat» tap can name the tab it has to enter first. Keep them in sync with
+ * `RootNavigator.tsx` — `linking.test.ts` fails if a link points at a screen its stack does not
+ * have, or if one screen is linked from two tabs.
+ */
+export type HomeStackParamList = Pick<
+  RootStackParamList,
+  'Home' | 'Search' | 'Memory' | 'Projects' | 'Project' | 'GitChanges' | 'Mate'
+>;
+
+export type SessionsStackParamList = Pick<RootStackParamList, 'Sessions' | 'Chat' | 'Share' | 'Record'>;
+
+export type TasksStackParamList = Pick<RootStackParamList, 'Tasks' | 'TaskDetail'>;
+
+export type CronStackParamList = Pick<RootStackParamList, 'Cron'>;
+
+export type SettingsStackParamList = Pick<RootStackParamList, 'Settings' | 'Pair' | 'Commands'>;
+
+export type RootTabParamList = {
+  Home: NavigatorScreenParams<HomeStackParamList>;
+  Sessions: NavigatorScreenParams<SessionsStackParamList>;
+  Tasks: NavigatorScreenParams<TasksStackParamList>;
+  Cron: NavigatorScreenParams<CronStackParamList>;
+  Settings: NavigatorScreenParams<SettingsStackParamList>;
+};

@@ -2,7 +2,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { STT_LANGUAGES } from '../speech/language';
 import { useSttLanguage } from '../speech/useSttLanguage';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, useThemedStyles, type Palette } from '../theme';
 
 /**
  * Settings → Dictation → language. The choice is saved (`stt.language` in AsyncStorage) and applied
@@ -13,6 +13,7 @@ import { colors, radii, spacing, type, weight } from '../theme';
  * native recognizer — and the section can be dropped into Settings without touching its layout.
  */
 export function SttLanguagePicker() {
+  const styles = useThemedStyles(makeStyles);
   const { language, choose } = useSttLanguage();
 
   return (
@@ -45,7 +46,7 @@ export function SttLanguagePicker() {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   wrap: { gap: spacing.sm },
   label: { fontSize: type.body, color: colors.muted },
   row: { flexDirection: 'row', gap: spacing.xs },

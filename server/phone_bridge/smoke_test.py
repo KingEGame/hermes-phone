@@ -60,6 +60,11 @@ def _git(cwd, *args):
 
 async def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="phone_bridge_smoke_"))
+    # The bridge's phone-visible cache (voice notes, tool artifacts). Point it at the throwaway dir
+    # before the adapter starts so a smoke run never stages a TTS copy in the operator's real
+    # ~/.hermes/cache/voice. artifacts.cache_root() reads this on every call.
+    cache_dir = tmp / "cache"; cache_dir.mkdir()
+    os.environ["PHONE_BRIDGE_CACHE_DIR"] = str(cache_dir)
     src = sqlite3.connect("file:" + os.path.expanduser("~/.hermes/state.db") + "?mode=ro", uri=True)
     dst = sqlite3.connect(tmp / "state.db")
     src.backup(dst); src.close()
@@ -83,10 +88,27 @@ async def main() -> int:
         encoding="utf-8")
     (mem / "index.md").write_text("# Index\nlighthouse\n", encoding="utf-8")
 
+    # Theme catalog: a throwaway "PC home" with one hand-authored pack. POST /v1/theme must write
+    # settings.json HERE, never the owner's ~/.hermes.
+    theme_home = tmp / "pc-theme-home"
+    (theme_home / "themes").mkdir(parents=True)
+    (theme_home / "themes" / "nord.json").write_text(json.dumps({
+        "id": "nord", "name": "Nord", "description": "arctic",
+        "colors": {"background": "#2e3440", "accent": "#88c0d0"}}), "utf-8")
+    (theme_home / "dashboard-themes").mkdir()
+    (theme_home / "dashboard-themes" / "rose.yaml").write_text(
+        "name: rose\nlabel: Rosé\ndescription: soft pink\n", "utf-8")
+    (theme_home / "settings.json").write_text(json.dumps({"fontSize": 15}), "utf-8")
+    # The PC's dashboard theme (``dashboard.theme`` in config.yaml) lives in the same throwaway home,
+    # so the websocket section can prove the live push (rewrite the file -> ``theme.changed``).
+    theme_cfg = theme_home / "config.yaml"
+    theme_cfg.write_text("dashboard:\n  theme: midnight\n", encoding="utf-8")
+
     cfg = PlatformConfig(enabled=True, extra={"notify": False, "port": PORT, "host": "127.0.0.1",
                                               "db_path": str(tmp / "state.db"),
                                               "devices_path": str(tmp / "devices.json"), "projects_path": str(tmp / "projects.json"),
-                                              "memory_root": str(mem)})
+                                              "memory_root": str(mem),
+                                              "themes_root": str(theme_home)})
     os.environ["PHONE_BRIDGE_PROJECTS_PATH"] = str(tmp / "projects.json")
     os.environ["PHONE_BRIDGE_DB_PATH"] = str(tmp / "state.db")
     ad = PhoneBridgeAdapter(cfg)
@@ -384,7 +406,7 @@ async def main() -> int:
 
             forbidden = await http.get(f"{base}/v1/media?path=/etc/passwd", headers=H)
             check("media endpoint refuses files outside the Hermes cache", forbidden.status == 403, str(forbidden.status))
-            missing = await http.get(f"{base}/v1/media?path=" + os.path.expanduser("~/.hermes/cache/images/smoke-nope.png"), headers=H)
+            missing = await http.get(f"{base}/v1/media?path=" + str(cache_dir / "images" / "smoke-nope.png"), headers=H)
             check("media endpoint 404s a missing file", missing.status == 404, str(missing.status))
             captured.clear()  # the /model command above is not part of the phone -> agent checks below
 
@@ -396,6 +418,27 @@ async def main() -> int:
             check("ws server.hello", hello["type"] == "server.hello" and hello["cursor"] >= cursor0)
             snap = await ws.receive_json(timeout=5)
             check("ws status.snapshot", snap["type"] == "status.snapshot")
+            check("ws status.snapshot carries the PC theme", snap.get("theme") == "midnight",
+                  str(snap.get("theme")))
+            # The PC's dashboard writes config.yaml when the owner picks a theme: the phone must see
+            # it without a restart, a re-pair or a reconnect.
+            theme_cfg.write_text("dashboard:\n  theme: ember\n", encoding="utf-8")
+            theme_ev, theme_seen = await wait_event(ws, lambda e: e["type"] == "theme.changed")
+            check("PC theme change is pushed over WS",
+                  theme_ev is not None and theme_ev.get("theme") == "ember",
+                  str(theme_ev or [e.get("type") for e in theme_seen]))
+            # Drain a few poll ticks: an unchanged config must not re-send the frame.
+            _, quiet = await wait_event(ws, lambda e: False, timeout=1.5)
+            check("theme.changed is a single frame, not a poll flood",
+                  not any(e.get("type") == "theme.changed" for e in quiet),
+                  str([e.get("type") for e in quiet]))
+            # Hand the fixture back to the catalog section below (it asserts the desktop theme), and
+            # take the chance to prove a *second* change travels just like the first.
+            theme_cfg.write_text("dashboard:\n  theme: midnight\n", encoding="utf-8")
+            back_ev, back_seen = await wait_event(ws, lambda e: e["type"] == "theme.changed")
+            check("every later change is pushed, not just the first",
+                  back_ev is not None and back_ev.get("theme") == "midnight",
+                  str(back_ev or [e.get("type") for e in back_seen]))
 
             # ---- interactive prompts: buttons for exec approval / slash / clarify ----
             import tools.approval as _ap
@@ -544,9 +587,7 @@ async def main() -> int:
             big = art / "big.txt"; big.write_bytes(b"x" * (200 * 1024 + 1))
             outside = tmp / "outside-artifact.txt"; outside.write_text("secret\n")
             escape = art / "escape.txt"; escape.symlink_to(outside)
-            cache_dir = tmp / "cache"; cache_dir.mkdir()
             cached = cache_dir / "tool-output.txt"; cached.write_text("cached tool output\n")
-            os.environ["PHONE_BRIDGE_CACHE_DIR"] = str(cache_dir)
 
             art_ok = await http.get(f"{base}/v1/artifact", headers=H, params={"path": str(notes)})
             check("artifact serves a project file as text",
@@ -908,7 +949,7 @@ async def main() -> int:
             src = src_dir / "tts_reply_smoke.mp3"
             payload = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"smoke-tts-audio" * 40
             src.write_bytes(payload)
-            voice_dir = Path(os.path.expanduser("~/.hermes/cache/voice"))
+            voice_dir = Path(os.path.realpath(cache_dir)) / "voice"
             before = set(voice_dir.glob("*")) if voice_dir.exists() else set()
             vr = await ad.send_voice("p_smoke", str(src))
             ev, _ = await wait_event(ws3, lambda e: e["type"] == "voice.reply")
@@ -962,6 +1003,48 @@ async def main() -> int:
             check("health lists phone-reachable addresses", isinstance(h2["hub"].get("addresses"), list)
                   and all(a.startswith("https://") for a in h2["hub"]["addresses"]) and h2["pairing"]["oneTap"],
                   ",".join(h2["hub"].get("addresses", [])))
+
+            # ---- themes: PC catalog + the phone's pick remembered in settings.json ----
+            th = await (await http.get(f"{base}/v1/themes", headers=H)).json()
+            th_by_id = {row["id"]: row for row in th["themes"]}
+            check("themes lists the PC's pack and the selected id",
+                  th["current"] == "midnight" and th_by_id.get("nord", {}).get("name") == "Nord"
+                  and th_by_id["nord"]["isDark"] is True and th_by_id["nord"]["colors"]["background"] == "#2e3440",
+                  f"current={th['current']} ids={[r['id'] for r in th['themes']]}")
+            check("themes reads the PC's dashboard-themes folder too",
+                  th_by_id.get("rose", {}).get("name") == "Rosé", str(sorted(th_by_id)))
+            anon_themes = await http.get(f"{base}/v1/themes")
+            check("themes needs the paired token", anon_themes.status == 401, str(anon_themes.status))
+            nope = await http.post(f"{base}/v1/theme", headers=H, json={"themeId": "no-such-theme"})
+            check("unknown theme -> 404", nope.status == 404, str(nope.status))
+            bad_id = await http.post(f"{base}/v1/theme", headers=H, json={"themeId": "../etc/passwd"})
+            check("a theme id that is a path -> 400", bad_id.status == 400, str(bad_id.status))
+            # A second phone stays connected while the pick is written: it must receive the frame
+            # live (the earlier `ws` is closed by now, so this one is the "other phone").
+            echo_ws = await http.ws_connect(f"{base}/v1/ws")
+            await echo_ws.send_json({"type": "client.hello", "sessions": [], "token": tok})
+            snap_ev, _ = await wait_event(echo_ws, lambda e: e["type"] == "status.snapshot", timeout=5)
+            check("a second phone sees the desktop theme on connect",
+                  snap_ev is not None and snap_ev.get("theme") == "midnight", str(snap_ev))
+            picked = await http.post(f"{base}/v1/theme", headers=H, json={"themeId": "nord"})
+            picked_body = await picked.json()
+            stored = json.loads((theme_home / "settings.json").read_text("utf-8"))
+            check("POST /v1/theme stores the pick and keeps other settings",
+                  picked.status == 200 and picked_body["current"] == "nord"
+                  and stored.get("theme") == "nord" and stored.get("fontSize") == 15
+                  and bool(stored.get("themeUpdatedAt")), str(stored))
+            check("settings.json is private (0600)",
+                  oct((theme_home / "settings.json").stat().st_mode & 0o777) == "0o600",
+                  oct((theme_home / "settings.json").stat().st_mode & 0o777))
+            check("the stored pick now wins over the desktop theme",
+                  (await (await http.get(f"{base}/v1/themes", headers=H)).json())["current"] == "nord")
+            # The pick was written by a phone route, but every *other* connected phone has to see it
+            # too: the theme watcher covers settings.json, so POST /v1/theme becomes a live frame.
+            pick_ev, pick_seen = await wait_event(echo_ws, lambda e: e["type"] == "theme.changed")
+            check("a theme picked on one phone is pushed to the others",
+                  pick_ev is not None and pick_ev.get("theme") == "nord",
+                  str(pick_ev or [e.get("type") for e in pick_seen]))
+            await echo_ws.close()
 
             # ---- one-tap pairing: phone asks, PC owner allows ----
             req = await (await http.post(f"{base}/v1/pair/request", json={

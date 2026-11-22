@@ -84,6 +84,8 @@ export interface MirrorState {
   needsSessionRefresh: boolean;
   /** Latest Mate presence state from the PC mirror (presence.json). */
   presence: PresenceData | null;
+  /** The PC's dashboard theme id (``status.snapshot`` on connect, then ``theme.changed``). */
+  theme: string | null;
   /** Cards the PC is waiting on (exec approval / slash confirm / clarify), oldest first. */
   approvals: ApprovalRequest[];
 }
@@ -98,6 +100,7 @@ export const emptyMirror: MirrorState = {
   voice: [],
   needsSessionRefresh: false,
   presence: null,
+  theme: null,
   approvals: [],
 };
 
@@ -311,8 +314,18 @@ export function applyEvent(st: MirrorState, ev: WsServerEvent): MirrorState {
     case 'status.snapshot': {
       const working: Record<string, true> = {};
       for (const id of ev.working) working[id] = true;
-      return { ...st, working, sessions: st.sessions.map((s) => withStatus(s, working)) };
+      return {
+        ...st,
+        working,
+        sessions: st.sessions.map((s) => withStatus(s, working)),
+        // A bridge from before the theme feature sends no `theme` — keep whatever we had.
+        theme: ev.theme ?? st.theme,
+      };
     }
+    case 'theme.changed':
+      // The PC's dashboard theme moved. The palette choice belongs to ThemeContext; the mirror
+      // only remembers the id so a re-render (or a reconnect) has the latest one.
+      return ev.theme && ev.theme !== st.theme ? { ...st, theme: ev.theme } : st;
     case 'approval.request':
       return applyApprovalRequest(st, {
         id: ev.id, kind: ev.kind, sessionKey: ev.sessionKey, chatId: ev.chatId, title: ev.title,

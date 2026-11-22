@@ -20,9 +20,15 @@ LOG=$(mktemp)
 "${RUN[@]}" "$(cd "$(dirname "$0")/../../.." && pwd)/server/phone_bridge/e2e_server.py" "$PORT" >"$LOG" 2>&1 &
 SRV=$!
 trap 'kill $SRV 2>/dev/null' EXIT
-for _ in $(seq 1 60); do grep -q '^PAIR' "$LOG" && break; sleep 0.5; done
+for _ in $(seq 1 60); do grep -q '^CACHE' "$LOG" && break; sleep 0.5; done
 read -r _ PAIR_ID CODE < <(grep '^PAIR' "$LOG") || { echo "server did not start:"; cat "$LOG"; exit 2; }
+# The server's throwaway cache root: the E2E client points its fixture paths at it, so a gate/e2e run
+# leaves its voice copies in the throwaway dir instead of the operator's real ~/.hermes/cache.
+CACHE_DIR=$(sed -n 's/^CACHE //p' "$LOG")
+# Proof sources for the project-context checks: the copied state.db and the bridge's chat → project map.
+DB_PATH=$(sed -n 's/^DB //p' "$LOG")
+PROJECTS_PATH=$(sed -n 's/^PROJECTS //p' "$LOG")
 # T16: the bridge listens on TLS with a self-signed cert; e2e is loopback-only, so skip
 # certificate verification for the node client (fetch + WebSocket both honor this).
 export NODE_TLS_REJECT_UNAUTHORIZED=0
-cd "$(dirname "$0")/.." && node --import tsx scripts/e2e-bridge.ts "https://127.0.0.1:$PORT" "$PAIR_ID" "$CODE"
+cd "$(dirname "$0")/.." && node --import tsx scripts/e2e-bridge.ts "https://127.0.0.1:$PORT" "$PAIR_ID" "$CODE" "${CACHE_DIR:-}" "${DB_PATH:-}" "${PROJECTS_PATH:-}"

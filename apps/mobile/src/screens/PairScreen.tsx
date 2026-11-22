@@ -19,7 +19,7 @@ import { BridgeClient, normalizeBaseUrl } from '../bridge/client';
 import { describeError, parsePairPayload } from '../bridge/errors';
 import { DEFAULT_BRIDGE_PORT } from '../bridge/types';
 import type { ScreenProps } from '../navigation/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 function deviceName(): string {
   const c = Platform.constants as { Model?: string; Brand?: string };
@@ -30,6 +30,8 @@ function deviceName(): string {
 type Scan = 'idle' | 'scanning' | 'done' | 'nowifi';
 
 export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
   const [url, setUrl] = useState(route.params?.hubUrl ?? bridge.pairing.baseUrl);
   const [code, setCode] = useState(route.params?.code ?? '');
@@ -264,7 +266,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   body: { padding: spacing.lg, gap: spacing.sm },
   title: { fontSize: type.title, fontWeight: weight.semibold, color: colors.text, marginTop: spacing.lg },

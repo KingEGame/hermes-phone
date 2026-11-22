@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { ChevronDown, ChevronRight, Zap } from 'lucide-react-native';
 import type { LiveItem } from '../bridge/mirror';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 /**
  * What Hermes is doing right now: the gateway streams tool progress and stream previews as
@@ -10,6 +10,8 @@ import { colors, radii, spacing, type, weight } from '../theme';
  * the whole turn in order.
  */
 export function LiveFeed({ items }: { items: LiveItem[] }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const [open, setOpen] = useState(false);
   const lines = items.filter((l) => l.text.trim());
   if (!lines.length) return null;
@@ -33,7 +35,7 @@ export function LiveFeed({ items }: { items: LiveItem[] }) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   wrap: {
     marginHorizontal: spacing.sm,
     marginBottom: spacing.xxs,

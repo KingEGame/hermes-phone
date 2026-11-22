@@ -42,9 +42,10 @@ import { loadLockSettings, pushNotificationPrivacy, readDeviceAuth, unlock } fro
 import { gateSend } from '../settings/prefs';
 import { BridgeSocket, type SocketState } from './socket';
 import { pickBridgeWebSocket } from './nativeSocket';
+import { useThemeFromPC } from '../theme';
 import type { Attachment, Health, PairCompleteResponse, Session } from './types';
 import { describeError } from './errors';
-import { resolveChatProject, type ProjectContext } from './projectContext';
+import { resolveChatProject, isStaleProjectError, type ProjectContext } from './projectContext';
 import { addressKind, mergeAddresses, pickBest, type AddressKind } from './network';
 
 export type Connection = 'unpaired' | 'connecting' | 'online' | 'offline' | 'revoked';
@@ -240,8 +241,7 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       setLastError(null);
       setRevoked(false);
       // A project belongs to one PC's folders: the new hub starts with a plain chat.
-      projectRef.current = null;
-      setCurrentProjectState(null);
+      setCurrentProject(null);
       applyActiveKey(key);
       const next = p ?? blankPairing();
       pairingRef.current = next;
@@ -258,7 +258,7 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       queueReady.current = true;
       if (socketRef.current?.getState() === 'open') void flushRef.current();
     },
-    [applyActiveKey],
+    [applyActiveKey, setCurrentProject],
   );
 
   useEffect(() => {
@@ -477,6 +477,14 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(t);
   }, [mirror.needsSessionRefresh, refreshSessions]);
 
+  // The PC changed its dashboard theme → repaint without a restart. The id comes from
+  // `status.snapshot` (fresh connect) or `theme.changed` (live); ThemeContext owns the mapping and
+  // the «sync with PC» switch, and this is a no-op when the tree has no ThemeProvider (tests).
+  const applyPcTheme = useThemeFromPC();
+  useEffect(() => {
+    if (mirror.theme) applyPcTheme(mirror.theme);
+  }, [mirror.theme, applyPcTheme]);
+
   // Background notifications: preference + service lifecycle follow the pairing.
   useEffect(() => {
     void SecureStore.getItemAsync(BG_KEY).then((v) => setBgNotify(v !== '0'));
@@ -617,9 +625,17 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
   }, [removeHub]);
 
   const newChat = useCallback(
-    async (project?: string) =>
-      (await client.newChat(resolveChatProject(project, projectRef.current))).chatId,
-    [client],
+    async (project?: string) => {
+      try {
+        return (await client.newChat(resolveChatProject(project, projectRef.current))).chatId;
+      } catch (err) {
+        // 404 PROJECT_NOT_FOUND: the folder is gone on that PC. Drop the context now, so the next
+        // «New chat» starts plain instead of failing the same way; the screen says why.
+        if (isStaleProjectError(err)) setCurrentProject(null);
+        throw err;
+      }
+    },
+    [client, setCurrentProject],
   );
 
   /** One delivery attempt. "Offline" is decided here so the queue can keep the order intact. */

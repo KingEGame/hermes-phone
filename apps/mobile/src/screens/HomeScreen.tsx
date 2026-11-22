@@ -19,6 +19,7 @@ import {
   Clock,
   FolderOpen,
   HelpCircle,
+  Kanban,
   List,
   Mic,
   Plus,
@@ -27,33 +28,39 @@ import {
   WifiOff,
 } from 'lucide-react-native';
 import { useBridge, type Connection } from '../bridge/BridgeProvider';
+import { tabBarOf } from '../navigation/crossTab';
 import { describeError } from '../bridge/errors';
 import { contextLabel } from '../bridge/projectContext';
 import { sessionTitle } from '../bridge/format';
 import type { AddressKind } from '../bridge/network';
-import type { ApprovalRequest } from '../bridge/types';
-import type { ScreenProps } from '../navigation/types';
+import type { ApprovalRequest, KanbanTask } from '../bridge/types';
+import type { RootStackParamList, ScreenProps } from '../navigation/types';
 import { HubSwitcher } from '../components/HubSwitcher';
 import { timeLeft } from '../chat/actions';
 import {
+  activeCards,
   cardTarget,
   countsLine,
   homeCounts,
   projectLine,
   projectRibbon,
   recentChats,
+  upcomingJobs,
   waitingCards,
+  whenLabel,
 } from '../chat/home';
+import { useHomeWidgets } from '../chat/homeWidgets';
+import { statusLabel } from '../kanban/format';
 import { SessionRow } from './SessionsScreen';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
-const CONN: Record<Connection, { label: string; color: string }> = {
+const connMap = (colors: Palette): Record<Connection, { label: string; color: string }> => ({
   online: { label: 'Live', color: colors.healthy },
   connecting: { label: 'Подключение…', color: colors.degraded },
   offline: { label: 'Нет связи', color: colors.down },
   revoked: { label: 'Привязка отозвана', color: colors.down },
   unpaired: { label: 'Не привязан', color: colors.muted },
-};
+});
 
 const CARD_KIND: Record<ApprovalRequest['kind'], string> = {
   exec: 'Подтверждение команды',
@@ -61,10 +68,24 @@ const CARD_KIND: Record<ApprovalRequest['kind'], string> = {
   clarify: 'Вопрос от агента',
 };
 
+/**
+ * Opens a chat from Home. Chat lives in the Чаты tab's stack, so the tap has to name that tab and
+ * the screen inside it — a bare `navigate('Chat')` from Home's own stack stops at the tab bar, which
+ * has no `Chat` route. Same for a launcher shortcut (`quick/last-chat`) fired from any tab.
+ */
+function openChat(
+  navigation: ScreenProps<'Home'>['navigation'],
+  params: RootStackParamList['Chat'],
+): void {
+  tabBarOf(navigation)?.navigate('Sessions', { screen: 'Chat', params });
+}
+
 export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
   const { mirror } = bridge;
-  const conn = CONN[bridge.connection];
+  const conn = connMap(colors)[bridge.connection];
   const live = bridge.connection === 'online';
   const [hubsOpen, setHubsOpen] = useState(false);
   const [creating, setCreating] = useState<'chat' | 'dictate' | null>(null);
@@ -92,9 +113,20 @@ export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
   const chats = useMemo(() => recentChats(mirror, 3, now), [mirror, now]);
   const projects = useMemo(() => projectRibbon(mirror, now), [mirror, now]);
 
+  // The PC's own scheduler and dispatcher. The hook owns the request budget (one read per section
+  // per 30 s, cancelled on blur) — Home only trims the answer to three rows and renders it.
+  const widgets = useHomeWidgets(bridge.client, { enabled: live, pcName: bridge.pairing.pcName });
+  const jobs = useMemo(() => upcomingJobs(widgets.jobs, now, 3), [widgets.jobs, now]);
+  const tasks = useMemo(() => activeCards(widgets.cards, 3), [widgets.cards]);
+
   const onRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([bridge.refreshSessions(), bridge.refreshApprovals(), bridge.refreshHealth()]);
+    await Promise.all([
+      bridge.refreshSessions(),
+      bridge.refreshApprovals(),
+      bridge.refreshHealth(),
+      widgets.refresh(),
+    ]);
     setRefreshing(false);
   };
 
@@ -108,7 +140,7 @@ export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
         // `newChat()` picks it up on the PC and puts the folder into the session's cwd.
         const project = contextLabel(bridge.currentProject);
         const chatId = await bridge.newChat();
-        navigation.navigate('Chat', {
+        openChat(navigation, {
           chatId,
           title: project ? `Новый чат · ${project}` : 'Новый чат',
           project,
@@ -125,7 +157,29 @@ export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
   );
 
   const openCard = (card: ApprovalRequest) =>
-    navigation.navigate('Chat', { ...cardTarget(mirror, card), title: card.title });
+    openChat(navigation, { ...cardTarget(mirror, card), title: card.title });
+
+  /**
+   * Widget taps: the dashboard never becomes a second board or a second scheduler — the section
+   * header opens the tab, a row opens that screen's subject. Both live in other stacks, so the tap
+   * names the tab first (`tabBarOf`), exactly like `openChat` does for the Чаты tab.
+   */
+  const openCron = () => tabBarOf(navigation)?.navigate('Cron', { screen: 'Cron' });
+  const openTasks = () => tabBarOf(navigation)?.navigate('Tasks', { screen: 'Tasks' });
+  const openTask = (task: KanbanTask) => {
+    const tabs = tabBarOf(navigation);
+    if (!tabs) return;
+    // The detail screen is addressed by board slug; without one (a cold board read) the list is
+    // still the honest destination.
+    if (widgets.board) {
+      tabs.navigate('Tasks', {
+        screen: 'TaskDetail',
+        params: { board: widgets.board, taskId: task.id, title: task.title },
+      });
+    } else {
+      tabs.navigate('Tasks', { screen: 'Tasks' });
+    }
+  };
 
   /**
    * Launcher shortcuts (`hermes-phone://quick/…`, see `../navigation/quick.ts`): Home is where a
@@ -141,7 +195,7 @@ export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
     handledQuickAt.current = at;
     if (quick === 'last-chat') {
       const last = recentChats(mirror, 1, Date.now())[0];
-      if (last) navigation.navigate('Chat', { sessionId: last.id, title: sessionTitle(last) });
+      if (last) openChat(navigation, { sessionId: last.id, title: sessionTitle(last) });
       else navigation.navigate('Sessions');
       return;
     }
@@ -214,7 +268,7 @@ export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
             hubCount={bridge.hubs.length}
             busy={refreshing}
             onRetry={() => void onRefresh()}
-            onPair={() => navigation.navigate('Pair')}
+            onPair={() => tabBarOf(navigation)?.navigate('Settings', { screen: 'Pair' })}
             onHubs={() => setHubsOpen(true)}
             onCachedChats={() => navigation.navigate('Sessions')}
           />
@@ -255,6 +309,90 @@ export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
                 <Text style={styles.more}>ещё {cards.length - 3} — в списке чатов</Text>
               </Pressable>
             ) : null}
+          </View>
+        ) : null}
+
+        {/* ── «Ближайшие задания»: what the PC's scheduler will do next (≤3, tap → Авто) ── */}
+        {live && jobs.length ? (
+          <View style={styles.section}>
+            <View style={styles.sectionHead}>
+              <Pressable onPress={openCron} hitSlop={8} testID="home-jobs-title">
+                <Text style={styles.sectionTitle}>Ближайшие задания</Text>
+              </Pressable>
+              <Pressable onPress={openCron} hitSlop={8} testID="home-jobs-all">
+                <Text style={styles.link}>все</Text>
+              </Pressable>
+            </View>
+            <View style={styles.list}>
+              {jobs.map((job, i) => {
+                const when = whenLabel(job.next_run_at, now);
+                const schedule = job.schedule_display || job.schedule?.expr || 'расписание не задано';
+                return (
+                  <Pressable
+                    key={job.id}
+                    onPress={openCron}
+                    style={({ pressed }) => [styles.widgetRow, i ? styles.sep : null, pressed && { opacity: 0.85 }]}
+                    testID={`home-job-${job.id}`}
+                  >
+                    <Clock size={15} color={colors.muted} />
+                    <View style={styles.widgetBody}>
+                      <Text style={styles.widgetTitle} numberOfLines={1}>
+                        {job.name}
+                      </Text>
+                      <Text style={styles.widgetMeta} numberOfLines={1}>
+                        {schedule}
+                        {when ? ` · ${when}` : ''}
+                      </Text>
+                    </View>
+                    <ChevronRight size={16} color={colors.muted} />
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
+        {/* ── «Активные задачи»: running/review cards (≤3, tap → Задачи → карточка) ── */}
+        {live && tasks.length ? (
+          <View style={styles.section}>
+            <View style={styles.sectionHead}>
+              <Pressable onPress={openTasks} hitSlop={8} testID="home-tasks-title">
+                <Text style={styles.sectionTitle}>Активные задачи</Text>
+              </Pressable>
+              <Pressable onPress={openTasks} hitSlop={8} testID="home-tasks-all">
+                <Text style={styles.link}>все</Text>
+              </Pressable>
+            </View>
+            {tasks.map((task) => {
+              // The same two statuses the board colours: running = work, review = a decision waits.
+              const tone =
+                task.status === 'running'
+                  ? { bg: colors.successSoft, fg: colors.successText }
+                  : { bg: colors.warnSoft, fg: colors.warnText };
+              return (
+                <Pressable
+                  key={task.id}
+                  onPress={() => openTask(task)}
+                  style={({ pressed }) => [styles.taskCard, pressed && { opacity: 0.85 }]}
+                  testID={`home-task-${task.id}`}
+                >
+                  <View style={styles.taskHead}>
+                    <Text style={[styles.widgetTitle, styles.grow]} numberOfLines={1}>
+                      {task.title}
+                    </Text>
+                    <View style={[styles.badge, { backgroundColor: tone.bg }]}>
+                      <Text style={[styles.badgeText, { color: tone.fg }]}>{statusLabel(task.status)}</Text>
+                    </View>
+                  </View>
+                  <View style={styles.taskMeta}>
+                    <Kanban size={12} color={colors.muted} />
+                    <Text style={styles.widgetMeta} numberOfLines={1}>
+                      {task.assignee ?? 'без исполнителя'}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })}
           </View>
         ) : null}
 
@@ -306,7 +444,7 @@ export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
                 <View key={s.id} style={i ? styles.sep : undefined}>
                   <SessionRow
                     s={s}
-                    onPress={() => navigation.navigate('Chat', { sessionId: s.id, title: sessionTitle(s) })}
+                    onPress={() => openChat(navigation, { sessionId: s.id, title: sessionTitle(s) })}
                   />
                 </View>
               ))}
@@ -360,7 +498,7 @@ export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
         }}
         onPair={() => {
           setHubsOpen(false);
-          navigation.navigate('Pair');
+          tabBarOf(navigation)?.navigate('Settings', { screen: 'Pair' });
         }}
         onManage={() => {
           setHubsOpen(false);
@@ -381,6 +519,8 @@ function Action(props: {
   busy?: boolean;
   testID: string;
 }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   return (
     <Pressable
       onPress={props.onPress}
@@ -415,6 +555,8 @@ function ConnectionCard(props: {
   onHubs: () => void;
   onCachedChats: () => void;
 }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const { connection } = props;
   const unpaired = connection === 'unpaired';
 
@@ -489,7 +631,7 @@ function ConnectionCard(props: {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   content: { paddingBottom: spacing.xl, gap: spacing.md },
   topBar: {
@@ -526,6 +668,19 @@ const styles = StyleSheet.create({
   list: { backgroundColor: colors.surface, borderRadius: radii.md, overflow: 'hidden' },
   sep: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   cached: { fontSize: 11, color: colors.muted },
+
+  // PC widgets: a two-line row for a scheduled job, a card for a running one — both compact
+  // enough that a full screen of Home still fits «Продолжить» and «Проекты» without scrolling far.
+  widgetRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.sm, paddingVertical: 10 },
+  widgetBody: { flex: 1, gap: 1 },
+  widgetTitle: { fontSize: type.body, fontWeight: weight.semibold, color: colors.text, flexShrink: 1 },
+  widgetMeta: { fontSize: 11, color: colors.muted },
+  grow: { flex: 1 },
+  taskCard: { backgroundColor: colors.surface, borderRadius: radii.md, padding: spacing.sm, gap: 4 },
+  taskHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  taskMeta: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  badge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: radii.pill },
+  badgeText: { fontSize: 11, fontWeight: weight.semibold },
 
   waitCard: {
     backgroundColor: colors.warnSoft,

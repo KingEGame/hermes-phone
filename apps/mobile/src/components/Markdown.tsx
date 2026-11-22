@@ -2,11 +2,12 @@ import React, { useMemo } from 'react';
 import { Linking, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { looksLikePath, truncateMiddle } from '../chat/format';
 import { parseMarkdown, type Block, type Span } from '../chat/markdown';
-import { colors, spacing, type, weight, lineHeight } from '../theme';
+import { spacing, type, weight, lineHeight, useThemedStyles, type Palette } from '../theme';
 
 const MONO = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 function Spans({ spans }: { spans: Span[] }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <>
       {spans.map((s, i) => (
@@ -29,6 +30,7 @@ function Spans({ spans }: { spans: Span[] }) {
 }
 
 function BlockView({ block }: { block: Block }) {
+  const styles = useThemedStyles(makeStyles);
   switch (block.kind) {
     case 'heading':
       return (
@@ -85,6 +87,7 @@ function BlockView({ block }: { block: Block }) {
 
 /** Render an agent message's Markdown with phone-friendly blocks. */
 export function Markdown({ source }: { source: string }) {
+  const styles = useThemedStyles(makeStyles);
   const blocks = useMemo(() => parseMarkdown(source), [source]);
   return (
     <View style={styles.root}>
@@ -95,7 +98,7 @@ export function Markdown({ source }: { source: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { gap: spacing.sm },
   text: { color: colors.text, fontSize: type.meta, lineHeight: lineHeight.body },
   bold: { fontWeight: weight.semibold },

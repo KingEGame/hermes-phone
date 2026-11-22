@@ -9,7 +9,8 @@ import { describeError } from '../bridge/errors';
 import { sessionTitle } from '../bridge/format';
 import type { Session } from '../bridge/types';
 import type { ScreenProps } from '../navigation/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { tabBarOf } from '../navigation/crossTab';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 import { SessionRow } from './SessionsScreen';
 
 /**
@@ -17,6 +18,8 @@ import { SessionRow } from './SessionsScreen';
  * folder. The header's «Изменения» opens the folder's uncommitted files (`GET /v1/git/status`).
  */
 export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const { slug } = route.params;
   const name = route.params.name ?? slug;
   const bridge = useBridge();
@@ -74,7 +77,10 @@ export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
     setCreating(true);
     try {
       const chatId = await bridge.newChat(slug);
-      navigation.navigate('Chat', { chatId, title: 'New chat', project: name });
+      tabBarOf(navigation)?.navigate('Sessions', {
+        screen: 'Chat',
+        params: { chatId, title: 'New chat', project: name },
+      });
     } catch (err) {
       setError(describeError(err, bridge.pairing.pcName));
     } finally {
@@ -96,7 +102,12 @@ export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
           <SessionRow
             s={item}
             hideProject
-            onPress={() => navigation.navigate('Chat', { sessionId: item.id, title: sessionTitle(item), project: name })}
+            onPress={() =>
+              tabBarOf(navigation)?.navigate('Sessions', {
+                screen: 'Chat',
+                params: { sessionId: item.id, title: sessionTitle(item), project: name },
+              })
+            }
           />
         )}
         refreshControl={
@@ -136,7 +147,7 @@ export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   banner: { backgroundColor: colors.warnSoft, padding: spacing.sm, paddingHorizontal: spacing.md },
   bannerText: { color: colors.warnText, fontSize: type.meta, lineHeight: 18 },

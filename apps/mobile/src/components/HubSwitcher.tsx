@@ -2,7 +2,7 @@ import React from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Check, Monitor, Plus, Settings, X } from 'lucide-react-native';
 import type { HubRecord } from '../bridge/pairing';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 interface Props {
   visible: boolean;
@@ -23,6 +23,8 @@ export function hubName(h: HubRecord): string {
  * Rename/disconnect live in Settings → Computers; this sheet stays a picker.
  */
 export function HubSwitcher({ visible, hubs, activeKey, onPick, onPair, onManage, onClose }: Props) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose}>
@@ -77,7 +79,7 @@ export function HubSwitcher({ visible, hubs, activeKey, onPick, onPair, onManage
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.32)', justifyContent: 'flex-end' },
   sheet: {
     backgroundColor: colors.surface,

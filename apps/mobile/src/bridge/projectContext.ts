@@ -1,3 +1,15 @@
+import { isBridgeError } from './client';
+
+/**
+ * The PC answered `404 PROJECT_NOT_FOUND` to «New chat»: the folder is gone on that PC (deleted or
+ * renamed), so the stored slug is stale and must be dropped — otherwise every next chat fails the
+ * same way. Any other failure (offline, 500, busy) keeps the context: the project may still be there
+ * when the PC answers again.
+ */
+export function isStaleProjectError(err: unknown): boolean {
+  return isBridgeError(err) && err.code === 'PROJECT_NOT_FOUND';
+}
+
 /**
  * The project the user is "in" right now. `ProjectScreen` publishes it on focus, `ProjectsScreen`
  * drops it, and `BridgeProvider` keeps it for the whole app: Home and Sessions «New chat» then start

@@ -3,10 +3,11 @@ import { StyleSheet, Switch, Text, View } from 'react-native';
 import { loadLockSettings, readDeviceAuth, saveLockSettings, unlock } from '../security/app-lock';
 import type { LockSettings } from '../security/lock-policy';
 import { INITIAL_SETTINGS, locksApp, reduceSettings } from '../settings/prefs';
-import { colors, radii, spacing, type, weight, lineHeight } from '../theme';
+import { radii, spacing, type, weight, lineHeight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 /** Settings → Security: the app lock, unlock-to-send and what a notification may reveal. */
 export function SecurityCard() {
+  const styles = useThemedStyles(makeStyles);
   const [settings, setSettings] = useState<LockSettings>(INITIAL_SETTINGS);
   const [available, setAvailable] = useState(true);
 
@@ -74,6 +75,8 @@ function Row(props: {
   onChange: (v: boolean) => void;
   testID?: string;
 }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   return (
     <View style={styles.row}>
       <View style={styles.rowBody}>
@@ -91,7 +94,7 @@ function Row(props: {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   card: {
     backgroundColor: colors.surface,
     borderRadius: radii.md,

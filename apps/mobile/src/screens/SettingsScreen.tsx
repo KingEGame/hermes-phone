@@ -4,11 +4,13 @@ import { SecurityCard } from '../components/SecurityCard';
 import { HubSwitcher, hubName } from '../components/HubSwitcher';
 import { SttLanguagePicker } from '../components/SttLanguagePicker';
 import { appVersion, useBridge } from '../bridge/BridgeProvider';
+import { isBridgeError } from '../bridge/client';
 import { HermesSpeech } from '../../modules/hermes-speech';
 import { HermesWidget } from '../../modules/hermes-widget';
 import type { HubRecord } from '../bridge/pairing';
 import type { ScreenProps } from '../navigation/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { tabBarOf } from '../navigation/crossTab';
+import { pcThemeForPhoneTheme, radii, spacing, type, useTheme, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 function uptime(sec: number): string {
   if (sec < 3600) return `${Math.round(sec / 60)} min`;
@@ -16,14 +18,62 @@ function uptime(sec: number): string {
   return `${Math.round(sec / 86400)} d`;
 }
 
+/**
+ * The PC's own words for a failed theme write.
+ *
+ * `POST /v1/theme` answers 409/503 `THEME_WRITE_FAILED`-style codes when its `settings.json` cannot
+ * be written and 404 `THEME_NOT_FOUND` for an id it does not offer; showing status + code + message
+ * is the honest version of "the change did not stick" — never a silent no-op.
+ */
+function themeWriteError(err: unknown): string {
+  if (isBridgeError(err)) {
+    const head = err.status ? `${err.status} ${err.code}` : err.code;
+    return `The PC did not save the choice (${head}): ${err.message}`;
+  }
+  return `The PC did not save the choice: ${err instanceof Error ? err.message : String(err)}`;
+}
+
 export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
+  const { palette, themes, theme: activeTheme, setTheme, syncWithPC, setSyncWithPC } = useTheme();
   const [checking, setChecking] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [renaming, setRenaming] = useState<HubRecord | null>(null);
   const [renameText, setRenameText] = useState('');
   const [widgetPlaced, setWidgetPlaced] = useState(false);
+  const [savingTheme, setSavingTheme] = useState<string | null>(null);
+  const [themeError, setThemeError] = useState<string | null>(null);
+  const [themeHint, setThemeHint] = useState<string | null>(null);
   const h = bridge.health;
+
+  /**
+   * Pick a palette. Applies at once (the provider is the render source, so every migrated screen
+   * repaints without a restart) and persists through the provider. With «Sync with PC» on, the
+   * choice is also written to the PC — under the PC id this palette stands in for, so the PC's
+   * `theme.changed` answer comes back to the same palette instead of a different one.
+   */
+  const pickTheme = async (id: string) => {
+    setThemeError(null);
+    setThemeHint(null);
+    setTheme(id);
+    if (!syncWithPC) return;
+    const pcId = pcThemeForPhoneTheme(id);
+    if (!pcId) {
+      const name = themes.find((t) => t.id === id)?.name ?? id;
+      setThemeHint(`«${name}» has no counterpart among the PC's themes, so only this phone changed.`);
+      return;
+    }
+    setSavingTheme(id);
+    try {
+      await bridge.client.setTheme(pcId);
+    } catch (err) {
+      setThemeError(themeWriteError(err));
+    } finally {
+      setSavingTheme(null);
+    }
+  };
 
   useEffect(() => {
     setWidgetPlaced(HermesWidget.available && HermesWidget.hasWidgets());
@@ -105,6 +155,80 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.body}>
+      <Text style={styles.section}>Appearance</Text>
+      <View style={styles.card} testID="theme-section">
+        {themes.map((t) => {
+          const active = t.id === activeTheme.id;
+          return (
+            <Pressable
+              key={t.id}
+              style={[
+                styles.themeRow,
+                active && {
+                  borderColor: palette.accent,
+                  backgroundColor: palette.surfaceMuted,
+                },
+              ]}
+              onPress={() => void pickTheme(t.id)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: active }}
+              testID={`theme-option-${t.id}`}
+            >
+              {/* The three colours say what the palette looks like before the tap. */}
+              <View style={styles.swatches}>
+                {t.previewColors.map((c) => (
+                  <View key={c} style={[styles.swatch, { backgroundColor: c }]} />
+                ))}
+              </View>
+              <View style={styles.themeText}>
+                <View style={styles.themeTitleRow}>
+                  <Text style={[styles.themeName, active && { color: palette.text }]}>{t.name}</Text>
+                  {active ? (
+                    <Text
+                      style={[styles.themeBadge, { color: palette.accent, backgroundColor: palette.accentSoft }]}
+                    >
+                      active
+                    </Text>
+                  ) : null}
+                </View>
+                <Text style={[styles.themeDescription, active && { color: palette.muted }]}>
+                  {t.description}
+                </Text>
+              </View>
+              {savingTheme === t.id ? (
+                <Text style={[styles.themeSaving, active && { color: palette.muted }]}>saving…</Text>
+              ) : null}
+            </Pressable>
+          );
+        })}
+
+        <View style={[styles.row, { marginTop: spacing.xs }]}>
+          <Text style={[styles.rowLabel, { flex: 1, color: colors.text }]}>Sync with PC</Text>
+          <Switch
+            value={syncWithPC}
+            onValueChange={(v) => {
+              setSyncWithPC(v);
+              if (!v) {
+                setThemeError(null);
+                setThemeHint(null);
+              }
+            }}
+            testID="theme-sync"
+          />
+        </View>
+        <Text style={styles.note}>
+          {syncWithPC
+            ? 'On. A theme change on the PC arrives here and applies without a restart, and a pick here is remembered on the PC so the other paired phones follow it. The desktop keeps its own dashboard theme.'
+            : 'Off. The PC’s theme is ignored and your pick here is not written to it — this phone keeps its own palette.'}
+        </Text>
+        {themeHint ? <Text style={styles.note}>{themeHint}</Text> : null}
+        {themeError ? <Text style={styles.error} testID="theme-error">{themeError}</Text> : null}
+        <Text style={styles.note}>
+          Applies at once. Screens that still ship the built-in colours keep them until each is
+          migrated; this section, the tab bar and the status bar follow every change.
+        </Text>
+      </View>
+
       <Text style={styles.section}>Computers</Text>
       <View style={styles.card}>
         {bridge.hubs.map((hub) => {
@@ -177,7 +301,7 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
 
       <Text style={styles.section}>Memory</Text>
       <View style={styles.card}>
-        <Pressable style={styles.button} onPress={() => navigation.navigate('Memory')} testID="open-memory">
+        <Pressable style={styles.button} onPress={() => tabBarOf(navigation)?.navigate('Home', { screen: 'Memory' })} testID="open-memory">
           <Text style={styles.buttonText}>What Hermes knows</Text>
         </Pressable>
         <Text style={styles.note}>
@@ -197,9 +321,20 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
         </Text>
       </View>
 
+      <Text style={styles.section}>Slash commands</Text>
+      <View style={styles.card}>
+        <Pressable style={styles.button} onPress={() => navigation.navigate('Commands')} testID="open-commands">
+          <Text style={styles.buttonText}>Command reference</Text>
+        </Pressable>
+        <Text style={styles.note}>
+          Every slash command the PC's gateway offers, grouped by category, with a search over names,
+          aliases and descriptions. Tap one to copy it — then paste it into the chat and add the arguments.
+        </Text>
+      </View>
+
       <Text style={styles.section}>Audio recording</Text>
       <View style={styles.card}>
-        <Pressable style={styles.button} onPress={() => navigation.navigate('Record')}>
+        <Pressable style={styles.button} onPress={() => tabBarOf(navigation)?.navigate('Sessions', { screen: 'Record' })}>
           <Text style={styles.buttonText}>Record a conversation</Text>
         </Pressable>
         <Text style={styles.note}>Press and hold to record; file is uploaded to the PC when done.</Text>
@@ -359,6 +494,7 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
 }
 
 function Row({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.row}>
       <Text style={styles.rowLabel}>{label}</Text>
@@ -369,7 +505,7 @@ function Row({ label, value, mono }: { label: string; value: string; mono?: bool
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   body: { padding: spacing.md, gap: spacing.xs, paddingBottom: spacing.xxl },
   section: {
@@ -380,6 +516,37 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
   },
   card: { backgroundColor: colors.surface, borderRadius: radii.md, padding: spacing.md, gap: spacing.sm },
+  // One palette per row: three colour chips, name, description; the active row is ringed in the accent.
+  themeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radii.sm,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  swatches: { flexDirection: 'row', gap: 3 },
+  swatch: {
+    width: 14,
+    height: 26,
+    borderRadius: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(0,0,0,0.2)',
+  },
+  themeText: { flex: 1 },
+  themeTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  themeName: { fontSize: type.body, color: colors.text, fontWeight: weight.semibold },
+  themeBadge: {
+    fontSize: 11,
+    borderRadius: radii.pill,
+    paddingHorizontal: 8,
+    paddingVertical: 1,
+    overflow: 'hidden',
+  },
+  themeDescription: { fontSize: type.meta, color: colors.muted, lineHeight: 18 },
+  themeSaving: { fontSize: 11, color: colors.muted },
   row: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md },
   rowLabel: { fontSize: type.body, color: colors.muted },
   rowValue: { flexShrink: 1, fontSize: type.body, color: colors.text, textAlign: 'right' },

@@ -9,17 +9,17 @@ import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native
 import type { KanbanTask } from '../../bridge/types';
 import { statusTone, type KanbanColumn, type KanbanTone } from '../../kanban/format';
 import { TaskCard } from './TaskCard';
-import { colors, radii, spacing, type, weight } from '../../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../../theme';
 
 export const COLUMN_WIDTH = 264;
 
-const TONE: Record<KanbanTone, { bg: string; fg: string }> = {
+const toneMap = (colors: Palette): Record<KanbanTone, { bg: string; fg: string }> => ({
   running: { bg: colors.accentSoft, fg: colors.successText },
   blocked: { bg: colors.dangerSoft, fg: colors.dangerText },
   attention: { bg: colors.warnSoft, fg: colors.warnText },
   done: { bg: colors.successSoft, fg: colors.successText },
   neutral: { bg: colors.surfaceMuted, fg: colors.muted },
-};
+});
 
 interface Props {
   column: KanbanColumn;
@@ -30,7 +30,9 @@ interface Props {
 }
 
 export function Column({ column, now, refreshing, onRefresh, onOpen }: Props) {
-  const tone = TONE[statusTone(column.status)];
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
+  const tone = toneMap(colors)[statusTone(column.status)];
 
   return (
     <View style={styles.column} testID={`kanban-column-${column.status}`}>
@@ -56,7 +58,7 @@ export function Column({ column, now, refreshing, onRefresh, onOpen }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   column: { width: COLUMN_WIDTH, backgroundColor: colors.surfaceRaised, borderRadius: radii.md, overflow: 'hidden' },
   head: {
     flexDirection: 'row',

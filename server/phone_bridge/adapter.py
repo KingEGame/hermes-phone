@@ -64,6 +64,8 @@ try:
     from . import gitview as phone_gitview
     from . import memory as phone_memory
     from . import search as phone_search
+    from . import theme_sync as phone_themes
+    from . import themes as phone_theme_catalog
 except ImportError:  # loaded as a top-level module (tests)
     import approvals as phone_approvals  # type: ignore[no-redef]
     import artifacts as phone_artifacts  # type: ignore[no-redef]
@@ -74,6 +76,8 @@ except ImportError:  # loaded as a top-level module (tests)
     import gitview as phone_gitview  # type: ignore[no-redef]
     import memory as phone_memory  # type: ignore[no-redef]
     import search as phone_search  # type: ignore[no-redef]
+    import theme_sync as phone_themes  # type: ignore[no-redef]
+    import themes as phone_theme_catalog  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
 
@@ -88,8 +92,9 @@ REPLAY_LIMIT = 2000
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024   # per request (photos, PDFs, logs from the phone)
 MAX_ATTACHMENTS = 10
 # Voice replies: the gateway's TTS file is deleted right after send_voice returns, so the bridge
-# keeps its own copy under the cache root that /v1/media already serves.
-VOICE_CACHE_DIR = "voice"             # relative to ~/.hermes/cache
+# keeps its own copy under the cache root that /v1/media already serves (artifacts.cache_root(),
+# so PHONE_BRIDGE_CACHE_DIR moves staging and playback together — tests never touch the real cache).
+VOICE_CACHE_DIR = "voice"             # relative to the cache root (~/.hermes/cache by default)
 VOICE_EXTS = {".mp3", ".ogg", ".opus", ".wav", ".m4a", ".aac", ".flac"}
 VOICE_TTL_S = 24 * 3600               # a voice note is a reply, not an archive
 _AUDIO_MIME = {".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".opus": "audio/opus", ".wav": "audio/wav",
@@ -718,6 +723,23 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         self._presence: dict[str, Any] = {}
         self._presence_mtime: float = 0.0
         self._presence_changed_at: float = 0.0
+        # Theme: the PC's effective theme, pushed as ``theme.changed`` when either file that decides
+        # it moves — the dashboard's own ``dashboard.theme`` in config.yaml, or the pick a phone
+        # stored through ``POST /v1/theme`` (settings.json). ``themes.current_theme`` owns which wins;
+        # the phone maps the id onto its own palettes.
+        self._themes_root = Path(extra["themes_root"]) if extra.get("themes_root") else home
+        theme_config = phone_themes.config_path(self._themes_root)
+
+        def _resolve_theme() -> str:
+            try:
+                return phone_theme_catalog.current_theme(self._themes_root)
+            except Exception as e:  # catalog moved, or its settings unreadable: still push *something*
+                logger.debug("[phone] theme resolve fell back to %s: %s", theme_config, e)
+                return phone_themes.read_pc_theme(theme_config)
+
+        self._theme = phone_themes.ThemeWatch(
+            [theme_config, phone_theme_catalog.settings_path(self._themes_root)],
+            resolve=_resolve_theme)
 
     # lifecycle ------------------------------------------------------------
     async def connect(self, *, is_reconnect: bool = False) -> bool:
@@ -726,6 +748,9 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             return False
         try:
             self._cursor = await asyncio.to_thread(self._state.max_message_id)
+            # Seed the PC theme before the first phone can say hello: status.snapshot carries it,
+            # and a seeded watcher never reports the start-up value as a change.
+            await asyncio.to_thread(self._theme.poll)
             # T16: TLS
             self._ssl_ctx = await asyncio.to_thread(self._ensure_tls)
             app = web.Application(middlewares=[self._auth_middleware], client_max_size=MAX_UPLOAD_BYTES + 1024 * 1024)
@@ -737,6 +762,9 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_get("/v1/commands", self._h_commands)
             r.add_get("/v1/models", self._h_models)
             r.add_post("/v1/model", self._h_set_model)
+            # Theme catalog the PC offers + remembering which one the phone picked.
+            r.add_get("/v1/themes", self._h_themes)
+            r.add_post("/v1/theme", self._h_set_theme)
             r.add_get("/v1/media", self._h_media)
             r.add_get("/v1/artifact", self._h_artifact)
             # Git view of a project folder (read-only): what is uncommitted, and its diff.
@@ -853,7 +881,7 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
 
         The file leaves the gateway's temp dir the moment this returns (``_send_voice_reply``
         unlinks it in a ``finally``), so a URL into that dir would be dead before the phone loads
-        it. Instead the bytes are copied under ``~/.hermes/cache/voice/`` — the one tree
+        it. Instead the bytes are copied under ``<cache root>/voice/`` — the one tree
         ``/v1/media`` already serves with the device token — and the phone is told about it with a
         ``voice.reply`` frame. ``live.update`` is the wrong channel: it is text-only and dropped as
         soon as the persisted text reply lands, which is exactly when the player must still exist.
@@ -892,7 +920,7 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             raise ValueError(f"unsupported audio container {ext or '(none)'}")
         if src.stat().st_size > MAX_UPLOAD_BYTES:
             raise ValueError("audio file is too large to play")
-        root = Path(os.path.realpath(os.path.expanduser("~/.hermes/cache"))) / VOICE_CACHE_DIR
+        root = phone_artifacts.cache_root() / VOICE_CACHE_DIR
         root.mkdir(parents=True, exist_ok=True)
         # Prune yesterday's notes so the cache does not grow with every spoken reply.
         cutoff = time.time() - VOICE_TTL_S
@@ -988,6 +1016,7 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
                 self._wake.clear()
                 # T15: check presence.json for changes
                 await self._poll_presence()
+                await self._poll_theme()
 
                 if not self._clients:
                     # Nobody listening: keep the cursor current so a later hello replays via ``since``.
@@ -1070,6 +1099,18 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             "updated_at": data.get("updated_at"),
         }
         await self._broadcast(event)
+
+    # theme ----------------------------------------------------------------
+    async def _poll_theme(self) -> None:
+        """The PC's dashboard theme moved (``config.yaml`` rewritten) -> tell every phone.
+
+        One ``stat`` per poll tick; the watcher returns an id only when it actually differs, so this
+        broadcasts nothing on a quiet PC. The phone maps the PC id onto its own palette and applies
+        it live — no restart, no re-pairing.
+        """
+        changed = await asyncio.to_thread(self._theme.poll)
+        if changed is not None:
+            await self._broadcast(phone_themes.theme_changed_event(changed))
 
     # http -----------------------------------------------------------------
     @web.middleware
@@ -1469,12 +1510,47 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
                                   "reasoning": reasoning or None,
                                   "scope": "session", "chatId": chat_id}, status=202)
 
+    async def _h_themes(self, request: "web.Request") -> "web.Response":
+        """Themes this PC offers, and the selected one (``GET /v1/themes``).
+
+        ``themes[]`` merges the PC's ``themes/`` packs, its ``dashboard-themes/`` folder and the
+        dashboard's built-in ids (see ``themes.py``); ``current`` is the phone's stored pick in
+        ``settings.json``, falling back to the PC's own ``dashboard.theme``. Read-only, cheap, no
+        palette transfer beyond the preview colours a pack chose to share.
+        """
+        try:
+            state = await asyncio.to_thread(phone_theme_catalog.read_state, self._themes_root)
+        except phone_theme_catalog.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        return web.json_response(state)
+
+    async def _h_set_theme(self, request: "web.Request") -> "web.Response":
+        """Remember the phone's theme pick in the PC's ``settings.json`` (``POST /v1/theme``).
+
+        One key, every other key preserved, atomic 0600 write. The desktop's live theme
+        (``config.yaml dashboard.theme``) is left alone on purpose: a phone tap must not rewrite the
+        dashboard's own setting. An id the PC does not offer is a 404, so a typo cannot be stored as
+        the selection; a corrupt settings.json is a 503 rather than a clobber.
+        """
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except ValueError:
+            return self._err(400, "VALIDATION_ERROR", "invalid JSON")
+        if not isinstance(body, dict):
+            return self._err(400, "VALIDATION_ERROR", "body must be a JSON object")
+        theme_id = str(body.get("themeId") or body.get("theme") or "").strip()
+        try:
+            result = await asyncio.to_thread(phone_theme_catalog.set_theme, self._themes_root, theme_id)
+        except phone_theme_catalog.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        return web.json_response(result)
+
     async def _h_media(self, request: "web.Request") -> "web.Response":
         """Serve a cached media file the transcript points at (Hermes cache only, read-only)."""
         raw = str(request.query.get("path") or "").strip()
         if not raw:
             return self._err(400, "VALIDATION_ERROR", "path is required")
-        root = Path(os.path.realpath(os.path.expanduser("~/.hermes/cache")))
+        root = phone_artifacts.cache_root()
         try:
             target = Path(os.path.realpath(os.path.expanduser(raw)))
         except (OSError, ValueError):
@@ -2076,7 +2152,12 @@ load(); setInterval(load, 1500);
         db = getattr(runner, "_session_db", None)
         if db is not None and hasattr(db, "update_session_cwd"):
             try:
-                await asyncio.to_thread(db.update_session_cwd, sid, path)
+                # ``gateway._session_db`` is the AsyncSessionDB facade: its method hands back a
+                # coroutine, which ``asyncio.to_thread`` would return un-awaited (no row ever
+                # written). Unwrap to the SessionDB that does the write; ``_maybe_await`` also
+                # covers a test fake that is async itself.
+                write = getattr(getattr(db, "_db", db), "update_session_cwd", None) or db.update_session_cwd
+                await self._maybe_await(asyncio.to_thread(write, sid, path))
             except Exception as e:  # never block a message on bookkeeping
                 logger.debug("[phone] project cwd write failed: %s", e)
         try:
@@ -2294,7 +2375,8 @@ load(); setInterval(load, 1500);
                                 await ws.send_json({"type": "message.created", "sessionId": m["sessionId"],
                                                     "message": m, "replay": True})
                     working = await asyncio.to_thread(self._state.active_leases)
-                    await ws.send_json({"type": "status.snapshot", "working": sorted(working)})
+                    await ws.send_json({"type": "status.snapshot", "working": sorted(working),
+                                        **phone_themes.snapshot_field(self._theme.theme)})
                     # T15: push current presence state immediately on connect
                     if self._presence:
                         presence_ev: dict[str, Any] = {

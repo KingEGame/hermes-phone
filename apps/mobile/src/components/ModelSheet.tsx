@@ -24,7 +24,7 @@ import {
   type ReasoningLevel,
 } from '../bridge/reasoning';
 import type { ModelCatalog, ModelProvider } from '../bridge/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 interface Props {
   visible: boolean;
@@ -47,6 +47,8 @@ type Row = { provider: ModelProvider; model: string; vision?: boolean; reasoning
  * (fast / normal / deep) over the gateway's own levels — shown in the header once known.
  */
 export function ModelSheet({ visible, client, sessionId, chatId, current, onClose, onPicked }: Props) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -281,7 +283,7 @@ export function ModelSheet({ visible, client, sessionId, chatId, current, onClos
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.32)', justifyContent: 'flex-end' },
   sheet: {
     maxHeight: '86%',

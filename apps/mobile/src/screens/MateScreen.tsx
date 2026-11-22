@@ -22,7 +22,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { activateKeepAwakeAsync, deactivateKeepAwake, useKeepAwake } from 'expo-keep-awake';
 import { useBridge } from '../bridge/BridgeProvider';
 import type { KickEvent, BriefEvent } from '../bridge/types';
-import { colors as lightColors } from '../theme';
 import { newClientMessageId } from '../bridge/client';
 
 // ── dark palette for the always-on Mate screen ────────────────────────────────

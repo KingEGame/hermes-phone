@@ -18,13 +18,15 @@ import {
   type MemoryCard,
 } from '../memory/results';
 import type { ScreenProps } from '../navigation/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 const DEBOUNCE_MS = 350;
 /** The PC ranks by relevance across the whole vault; one page is plenty on a phone. */
 const LIMIT = 40;
 
 export function MemoryScreen(_props: ScreenProps<'Memory'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
   const [query, setQuery] = useState('');
   const [page, setPage] = useState<MemoryResponse | null>(null);
@@ -181,7 +183,7 @@ export function MemoryScreen(_props: ScreenProps<'Memory'>) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   searchBar: {
     flexDirection: 'row',

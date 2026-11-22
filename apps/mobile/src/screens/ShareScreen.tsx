@@ -35,9 +35,11 @@ import {
   type SharePayload,
 } from '../share/payload';
 import { shareTargets, type ShareTarget } from '../share/targets';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 export function ShareScreen({ navigation, route }: ScreenProps<'Share'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
   const first = currentShare(route.params?.shareId);
   const [payload, setPayload] = useState<SharePayload | null>(first);
@@ -259,6 +261,8 @@ function TargetRow({
   onPress: () => void;
   testID?: string;
 }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   return (
     <Pressable
       onPress={onPress}
@@ -281,7 +285,7 @@ function TargetRow({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   content: { padding: spacing.md, gap: spacing.sm, paddingBottom: spacing.xxl },
   centered: {
     flex: 1,

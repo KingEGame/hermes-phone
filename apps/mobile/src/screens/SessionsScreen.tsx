@@ -5,29 +5,35 @@ import { ChevronDown, Clock, FolderOpen, HelpCircle, House, Plus, Search as Sear
 import { useBridge, type Connection } from '../bridge/BridgeProvider';
 import { oneLine, relativeTime, sessionTitle, sourceLabel } from '../bridge/format';
 import { contextLabel } from '../bridge/projectContext';
+import { describeError } from '../bridge/errors';
 import type { Session } from '../bridge/types';
 import type { ScreenProps } from '../navigation/types';
+import { tabBarOf } from '../navigation/crossTab';
 import { HubSwitcher } from '../components/HubSwitcher';
 import { nextExpiry, sessionBadge, SESSION_BADGE_LABEL } from '../chat/status';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 type Filter = 'all' | 'phone' | 'working';
 
-const CONN: Record<Connection, { label: string; color: string }> = {
+const connMap = (colors: Palette): Record<Connection, { label: string; color: string }> => ({
   online: { label: 'Live', color: colors.healthy },
   connecting: { label: 'Connecting…', color: colors.degraded },
   offline: { label: 'Offline', color: colors.down },
   revoked: { label: 'Pair again', color: colors.down },
   unpaired: { label: 'Not paired', color: colors.muted },
-};
+});
 
 export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
   const [filter, setFilter] = useState<Filter>('all');
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
+  // «New chat» can be refused (404 PROJECT_NOT_FOUND, PC unreachable): say why, like Home does.
+  const [chatError, setChatError] = useState<string | null>(null);
   const [hubsOpen, setHubsOpen] = useState(false);
-  const conn = CONN[bridge.connection];
+  const conn = connMap(colors)[bridge.connection];
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -54,10 +60,10 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
       ),
       headerRight: () => (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Pressable onPress={() => navigation.navigate('Search')} hitSlop={10} testID="open-search">
+          <Pressable onPress={() => tabBarOf(navigation)?.navigate('Home', { screen: 'Search' })} hitSlop={10} testID="open-search">
             <SearchIcon size={20} color={colors.text} />
           </Pressable>
-          <Pressable onPress={() => navigation.navigate('Mate')} hitSlop={10}>
+          <Pressable onPress={() => tabBarOf(navigation)?.navigate('Home', { screen: 'Mate' })} hitSlop={10}>
             <Smartphone size={20} color={colors.muted} />
           </Pressable>
           <Pressable onPress={() => navigation.navigate('Settings')} hitSlop={10} testID="open-settings">
@@ -98,6 +104,7 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
 
   const startChat = async () => {
     setCreating(true);
+    setChatError(null);
     try {
       // Same context as Home: a chat started from the list continues in the project last opened.
       const project = contextLabel(bridge.currentProject);
@@ -107,8 +114,8 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
         title: project ? `New chat · ${project}` : 'New chat',
         project,
       });
-    } catch {
-      /* lastError banner shows why */
+    } catch (err) {
+      setChatError(describeError(err, bridge.pairing.pcName));
     } finally {
       setCreating(false);
     }
@@ -116,8 +123,13 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
 
   return (
     <SafeAreaView style={styles.root} edges={['bottom']}>
+      {chatError ? (
+        <Pressable style={styles.banner} onPress={() => setChatError(null)}>
+          <Text style={styles.bannerText}>{chatError}</Text>
+        </Pressable>
+      ) : null}
       {bridge.connection === 'revoked' ? (
-        <Pressable style={styles.banner} onPress={() => navigation.navigate('Pair')}>
+        <Pressable style={styles.banner} onPress={() => tabBarOf(navigation)?.navigate('Settings', { screen: 'Pair' })}>
           <Text style={styles.bannerText}>The PC no longer accepts this phone. Tap to pair again.</Text>
         </Pressable>
       ) : bridge.connection === 'offline' && bridge.lastError ? (
@@ -127,7 +139,7 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
       ) : null}
 
       <View style={styles.filters}>
-        <Pressable onPress={() => navigation.navigate('Projects')} style={styles.chip} testID="open-projects">
+        <Pressable onPress={() => tabBarOf(navigation)?.navigate('Home', { screen: 'Projects' })} style={styles.chip} testID="open-projects">
           <View style={styles.chipRow}>
             <FolderOpen size={14} color={colors.muted} />
             <Text style={styles.chipText}>Projects</Text>
@@ -196,7 +208,7 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
         }}
         onPair={() => {
           setHubsOpen(false);
-          navigation.navigate('Pair');
+          tabBarOf(navigation)?.navigate('Settings', { screen: 'Pair' });
         }}
         onManage={() => {
           setHubsOpen(false);
@@ -209,6 +221,8 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
 }
 
 export function SessionRow({ s, onPress, hideProject }: { s: Session; onPress: () => void; hideProject?: boolean }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const badge = useSessionBadge(s);
   return (
     <Pressable onPress={onPress} style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surfaceMuted }]}>
@@ -272,7 +286,7 @@ function useSessionBadge(s: Session) {
   return useMemo(() => sessionBadge(bridge.mirror, s, now), [bridge.mirror, s, now]);
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   hTitleBtn: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   hTitle: { fontSize: type.body, fontWeight: weight.semibold, color: colors.text },

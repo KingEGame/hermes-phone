@@ -23,18 +23,20 @@ import {
   type CronStatus,
 } from '../cron/format';
 import type { ScreenProps } from '../navigation/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
-const BADGE: Record<CronStatus, { bg: string; fg: string }> = {
+const badgeMap = (colors: Palette): Record<CronStatus, { bg: string; fg: string }> => ({
   active: { bg: colors.successSoft, fg: colors.successText },
   paused: { bg: colors.warnSoft, fg: colors.warnText },
   failing: { bg: colors.dangerSoft, fg: colors.dangerText },
   finished: { bg: colors.surfaceMuted, fg: colors.muted },
-};
+});
 
 const CTA: Record<CronAction, string> = { pause: 'Pause', resume: 'Resume', run: 'Run now' };
 
 export function CronScreen({ navigation }: ScreenProps<'Cron'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
   const [jobs, setJobs] = useState<CronJob[]>([]);
   const [loading, setLoading] = useState(true);
@@ -151,7 +153,7 @@ export function CronScreen({ navigation }: ScreenProps<'Cron'>) {
 
         {jobs.map((job) => {
           const status = jobStatus(job);
-          const badge = BADGE[status];
+          const badge = badgeMap(colors)[status];
           const next = nextRunIn(job.next_run_at, now);
           const repeat = repeatLabel(job);
           return (
@@ -229,6 +231,8 @@ function ActionButton({
   onPress: () => void;
   testID: string;
 }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   return (
     <Pressable
       onPress={onPress}
@@ -265,7 +269,7 @@ function oneLine(text: string | null | undefined, max = 160): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   body: { padding: spacing.md, gap: spacing.sm, paddingBottom: spacing.xxl },
   lead: { fontSize: type.meta, color: colors.muted, lineHeight: 18 },

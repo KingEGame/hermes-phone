@@ -1,0 +1,33 @@
+import type { Palette } from './default';
+
+/** Solarized Light — classic light theme */
+export const solarizedPalette: Palette = {
+  bg: '#fdf6e3',
+  surface: '#eee8d5',
+  surfaceMuted: '#e4dbc7',
+  border: '#93a1a1',
+  text: '#657b83',
+  muted: '#93a1a1',
+  accent: '#268bd2',
+  accentSoft: '#d5e8f5',
+  accentText: '#fdf6e3',
+  danger: '#dc322f',
+  warn: '#b58900',
+  healthy: '#859900',
+  degraded: '#b58900',
+  down: '#dc322f',
+  bubbleUser: '#eee8d5',
+  identity: '#268bd2',
+  onDark: '#fdf6e3',
+  surfaceRaised: '#fdf6e3',
+  borderStrong: '#839496',
+  dangerSoft: '#f5d5d5',
+  dangerText: '#a02522',
+  warnSoft: '#f5ebd5',
+  warnText: '#8a6d00',
+  successSoft: '#e8f5d5',
+  successText: '#667700',
+  accentBorder: '#a8d0e6',
+  scrim: '#000000',
+  bubbleAssistant: '#eee8d5',
+};

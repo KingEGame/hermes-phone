@@ -11,7 +11,7 @@ import { describeError } from '../bridge/errors';
 import { fileName } from '../bridge/artifacts';
 import type { GitDiff } from '../bridge/types';
 import { diffLines, statSummary, type DiffLine } from '../git/changes';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 export function GitDiffSheet({
   visible,
@@ -31,6 +31,8 @@ export function GitDiffSheet({
   client: BridgeClient;
   onClose: () => void;
 }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const [diff, setDiff] = useState<GitDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -105,7 +107,7 @@ export function GitDiffSheet({
                 </Text>
               ) : null}
               {rows.map((line, i) => (
-                <Text key={i} style={[styles.line, lineStyle(line)]} selectable>
+                <Text key={i} style={[styles.line, lineStyle(line, colors)]} selectable>
                   {line.text || ' '}
                 </Text>
               ))}
@@ -117,19 +119,19 @@ export function GitDiffSheet({
   );
 }
 
-const LINE_COLORS: Record<DiffLine['kind'], { backgroundColor: string; color: string }> = {
+const lineColors = (colors: Palette): Record<DiffLine['kind'], { backgroundColor: string; color: string }> => ({
   add: { backgroundColor: colors.successSoft, color: colors.successText },
   del: { backgroundColor: colors.dangerSoft, color: colors.dangerText },
   hunk: { backgroundColor: colors.accentSoft, color: colors.accent },
   meta: { backgroundColor: 'transparent', color: colors.muted },
   context: { backgroundColor: 'transparent', color: colors.text },
-};
+});
 
-function lineStyle(line: DiffLine) {
-  return LINE_COLORS[line.kind];
+function lineStyle(line: DiffLine, colors: Palette) {
+  return lineColors(colors)[line.kind];
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.32)', justifyContent: 'flex-end' },
   sheet: {
     height: '86%',

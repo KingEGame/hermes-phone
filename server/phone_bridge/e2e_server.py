@@ -10,6 +10,11 @@ from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="phone_bridge_e2e_"))
 os.environ["HERMES_HOME"] = str(TMP)   # before any hermes import
+# Voice replies are staged into the bridge's cache and streamed back over /v1/media. Point that cache
+# at the throwaway dir so a gate/e2e run never drops a TTS copy into the operator's real
+# ~/.hermes/cache/voice (artifacts.cache_root() reads PHONE_BRIDGE_CACHE_DIR; _stage_voice creates
+# <root>/voice itself).
+os.environ["PHONE_BRIDGE_CACHE_DIR"] = str(TMP / "cache")
 _src = sqlite3.connect("file:" + os.path.expanduser("~/.hermes/state.db") + "?mode=ro", uri=True)
 _dst = sqlite3.connect(TMP / "state.db"); _src.backup(_dst); _src.close()
 _dst.execute("PRAGMA journal_mode=WAL"); _dst.execute("DELETE FROM session_turn_leases"); _dst.commit(); _dst.close()
@@ -95,9 +100,22 @@ _second = _board("e2e-second", "Second Board"); _second.commit(); _second.close(
 _broken = _board("e2e-broken", "Broken Board", schema=False); _broken.close()
 (_kanban / "current").write_text("e2e-board", "utf-8")
 
+# Projects: the bridge reads its project list through ProjectIndex (PHONE_BRIDGE_PROJECTS_FIXTURE
+# stands in for the PC's projects.db), and remembers phone chat → project in ``projects_path``.
+# The folder is real, so the session cwd pin lands on a directory and state.db can prove the row.
+_PROJECT_DIR = TMP / "project-folder"
+_PROJECT_DIR.mkdir()
+(_PROJECT_DIR / "README.md").write_text("# E2E project\n", "utf-8")
+(TMP / "project-list.json").write_text(json.dumps([{
+    "slug": "e2e-project", "name": "E2E Project", "icon": None, "color": None,
+    "description": "e2e fixture project", "path": str(_PROJECT_DIR), "folders": [str(_PROJECT_DIR)],
+}]), "utf-8")
+os.environ["PHONE_BRIDGE_PROJECTS_FIXTURE"] = str(TMP / "project-list.json")
+
 from gateway.config import GatewayConfig, PlatformConfig
 from gateway.platform_registry import PlatformEntry, platform_registry
 from gateway.session import AsyncSessionStore, SessionStore
+from hermes_state import AsyncSessionDB, SessionDB
 from phone_bridge.adapter import PhoneBridgeAdapter, register
 
 
@@ -119,9 +137,10 @@ TTS_SRC = TMP / "tts_reply_e2e.mp3"
 
 
 class Runner:
-    """The subset of GatewayRunner the bridge uses, backed by the real SessionStore."""
-    def __init__(self, store):
-        self.session_store, self.async_session_store, self._session_db = store, AsyncSessionStore(store), None
+    """The subset of GatewayRunner the bridge uses, backed by the real SessionStore and the real
+    SessionDB (behind the same AsyncSessionDB facade the gateway hands out)."""
+    def __init__(self, store, session_db=None):
+        self.session_store, self.async_session_store, self._session_db = store, AsyncSessionStore(store), session_db
 
     def _session_key_for_source(self, source):
         return self.session_store._generate_session_key(source)
@@ -136,7 +155,7 @@ class Runner:
 async def main() -> None:
     cfg = GatewayConfig()
     cfg.sessions_dir = TMP / "sessions"; cfg.sessions_dir.mkdir(exist_ok=True)
-    runner = Runner(SessionStore(cfg.sessions_dir, cfg))
+    runner = Runner(SessionStore(cfg.sessions_dir, cfg), AsyncSessionDB(SessionDB(DB)))
     ad = PhoneBridgeAdapter(PlatformConfig(enabled=True, extra={"notify": False, 
         "port": PORT, "host": "127.0.0.1", "db_path": str(DB), "devices_path": str(TMP / "devices.json"), "projects_path": str(TMP / "projects.json")}))
     ad.gateway_runner = runner
@@ -193,6 +212,13 @@ async def main() -> None:
     assert await ad.connect(), "adapter failed to start"
     p = ad._devices.start_pair()
     print(f"PAIR {p['pairId']} {p['code']}", flush=True)
+    # Proof sources for the project-context E2E: the copied state.db (session cwd) and the bridge's
+    # own chat → project map. The client reads them directly instead of trusting the API echo.
+    print(f"DB {DB}", flush=True)
+    print(f"PROJECTS {TMP / 'projects.json'}", flush=True)
+    # The phone-visible cache root (what /v1/media and /v1/artifact?source=tool serve). The E2E client
+    # aims its own fixture paths there instead of assuming the operator's ~/.hermes/cache.
+    print(f"CACHE {os.environ['PHONE_BRIDGE_CACHE_DIR']}", flush=True)
     while True:
         await asyncio.sleep(3600)
 

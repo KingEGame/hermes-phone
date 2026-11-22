@@ -9,10 +9,15 @@
 import { useEffect } from 'react';
 import type { NavigationContainerRef } from '@react-navigation/native';
 import { HermesShare } from '../../modules/hermes-share';
-import type { RootStackParamList } from '../navigation/types';
+import type { RootTabParamList } from '../navigation/types';
 import { offerShare } from './inbox';
 
-export function useShareIntake(nav: NavigationContainerRef<RootStackParamList>, enabled: boolean): void {
+/**
+ * «Поделиться в Hermes» lives in the Чаты tab's stack, so the share is opened by naming the tab
+ * and then the screen inside it (`{ screen: 'Share', params }`) — a bare `navigate('Share')` from
+ * the container reaches the tab bar, which has no such route.
+ */
+export function useShareIntake(nav: NavigationContainerRef<RootTabParamList>, enabled: boolean): void {
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
@@ -24,7 +29,7 @@ export function useShareIntake(nav: NavigationContainerRef<RootStackParamList>, 
       const show = () => {
         if (!alive) return;
         if (nav.isReady()) {
-          nav.navigate('Share', { shareId: payload.id });
+          nav.navigate('Sessions', { screen: 'Share', params: { shareId: payload.id } });
           return;
         }
         if (tries++ < 50) setTimeout(show, 100);

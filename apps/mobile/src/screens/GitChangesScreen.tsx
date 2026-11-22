@@ -20,17 +20,19 @@ import type { GitFileChange, GitStatus } from '../bridge/types';
 import { branchLine, changeHint, changesSummary, statusTone, type ChangeTone } from '../git/changes';
 import { GitDiffSheet } from '../components/GitDiffSheet';
 import type { ScreenProps } from '../navigation/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
-const TONE: Record<ChangeTone, { bg: string; fg: string }> = {
+const toneMap = (colors: Palette): Record<ChangeTone, { bg: string; fg: string }> => ({
   added: { bg: colors.successSoft, fg: colors.successText },
   deleted: { bg: colors.dangerSoft, fg: colors.dangerText },
   modified: { bg: colors.warnSoft, fg: colors.warnText },
   renamed: { bg: colors.accentSoft, fg: colors.accent },
   conflict: { bg: colors.dangerSoft, fg: colors.dangerText },
-};
+});
 
 export function GitChangesScreen({ navigation, route }: ScreenProps<'GitChanges'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const { slug } = route.params;
   const name = route.params.name ?? slug;
   const bridge = useBridge();
@@ -77,7 +79,7 @@ export function GitChangesScreen({ navigation, route }: ScreenProps<'GitChanges'
   const files = status?.files ?? [];
 
   const renderFile = ({ item }: { item: GitFileChange }) => {
-    const tone = TONE[statusTone(item.status)];
+    const tone = toneMap(colors)[statusTone(item.status)];
     const hint = changeHint(item);
     return (
       <Pressable
@@ -185,7 +187,7 @@ export function GitChangesScreen({ navigation, route }: ScreenProps<'GitChanges'
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   banner: { backgroundColor: colors.warnSoft, padding: spacing.sm, paddingHorizontal: spacing.md },
   bannerText: { color: colors.warnText, fontSize: type.meta, lineHeight: 18 },
