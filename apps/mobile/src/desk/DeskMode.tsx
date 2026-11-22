@@ -13,7 +13,9 @@ import { CAPTION_H, FaceView } from '../face/FaceView';
 import { liveFace } from '../face/liveFace';
 import { overlayAlpha } from './dim';
 import { driftOffset, driftStep } from './drift';
+import { DESK_BG, deskLayout } from './layout';
 import { liveDesk, type DeskView } from './liveDesk';
+import { holdDeskLandscape } from './orientationNative';
 
 export const DESK_TICK_MS = 1000;
 const KEEP_AWAKE_TAG = 'hermes-desk';
@@ -44,7 +46,16 @@ export function DeskMode({ onExit }: { onExit?: () => void }) {
 
   const caption = liveDesk.getConfig().face.caption;
   const drift = liveDesk.getConfig().desk.drift_px;
-  const faceSize = Math.max(0, Math.min(width, height - (caption ? CAPTION_H : 0)) - 2 * drift);
+  // MP-N8: the face square is centred, the caption sits under it, the whole block leaves room for the drift.
+  const layout = deskLayout({ width, height, captionH: CAPTION_H, caption, driftPx: drift });
+
+  // MP-N8: the phone stands sideways on the desk, so the face is landscape while it is shown; the lock goes back on exit.
+  useEffect(() => {
+    const release = holdDeskLandscape();
+    return () => {
+      void release();
+    };
+  }, []);
 
   // Immersive on screen; the system bars come back when the desk leaves the screen.
   useEffect(() => {
@@ -106,8 +117,17 @@ export function DeskMode({ onExit }: { onExit?: () => void }) {
       <StatusBar hidden />
       {mode !== 'off' ? (
         <View style={styles.stage} pointerEvents="none">
-          <View style={{ transform: [{ translateX: offset.dx }, { translateY: offset.dy }] }} testID="desk-face">
-            <FaceView source={live} size={faceSize} caption={caption} />
+          <View
+            style={{
+              position: 'absolute',
+              left: layout.face.x,
+              top: layout.face.y,
+              width: layout.size,
+              transform: [{ translateX: offset.dx }, { translateY: offset.dy }],
+            }}
+            testID="desk-face"
+          >
+            <FaceView source={live} size={layout.size} caption={caption} />
           </View>
         </View>
       ) : null}
@@ -117,7 +137,8 @@ export function DeskMode({ onExit }: { onExit?: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#000000' },
-  stage: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  // The face's own background colour all round, so the square has no visible edge; the black dim overlay goes on top.
+  root: { flex: 1, backgroundColor: DESK_BG },
+  stage: { ...StyleSheet.absoluteFill, backgroundColor: DESK_BG, overflow: 'hidden' },
   dim: { backgroundColor: '#000000' },
 });

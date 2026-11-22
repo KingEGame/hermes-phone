@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { DefaultTheme, NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { StatusBar } from 'expo-status-bar';
@@ -8,6 +8,7 @@ import { NodeProvider } from './src/node/NodeProvider';
 import './src/face/liveFace'; // the face follows the node channel from app start, not from first screen
 import './src/desk/liveDesk'; // the desk's asks and config follow the node channel from app start too
 import { useDeskEnabled } from './src/desk/deskPrefs';
+import { lockAppPortrait } from './src/desk/orientationNative';
 import { LockGate } from './src/components/LockGate';
 import { RootTabNavigator } from './src/navigation/RootNavigator';
 import { linking } from './src/navigation/linking';
@@ -47,6 +48,12 @@ function RootContent() {
   useShareIntake(navigationRef, bridge.ready);
   useQuickIntake(navigationRef, bridge.ready);
   useWakeWord(navigationRef, { enabled: bridge.wakeWord, mirror: bridge.mirror, ready: bridge.ready });
+
+  // MP-N8: the app is portrait (the manifest leaves the orientation free so the desk face can come up sideways on the
+  // stand right after a reboot). When the app opens on the desk face, `DeskMode` locks landscape and puts portrait back.
+  useEffect(() => {
+    if (bridge.ready && desk.ready && !desk.enabled) void lockAppPortrait();
+  }, [bridge.ready, desk.ready, desk.enabled]);
 
   // Wait for the saved desk-mode flag too: with it on, the app opens on the face.
   if (!bridge.ready || !desk.ready) {
