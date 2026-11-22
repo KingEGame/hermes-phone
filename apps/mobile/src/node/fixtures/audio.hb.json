@@ -1,0 +1,12 @@
+{
+  "type": "audio.hb",
+  "t_ms": 1795300129000,
+  "state": "listening",
+  "gate": "closed",
+  "src": "voice_communication",
+  "aec": true,
+  "ns": true,
+  "level_db": -52.0,
+  "gate_duty_10m": 0.04,
+  "dropped_ms": 0
+}

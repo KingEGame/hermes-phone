@@ -77,14 +77,21 @@ export interface ChannelSocket {
   onopen: (() => void) | null;
   onmessage: ((text: string) => void) | null;
   onclose: ((code: number, reason: string) => void) | null;
+  /** The native socket id (`HermesBackground.openSocket`): the microphone sends its frames on this socket natively. */
+  nativeId?: number;
 }
 
 export type SocketFactory = (url: string) => ChannelSocket;
 
 export interface SensorControl {
-  /** The sensors that are actually running right now. Always all-false in Phase 1. */
+  /** The sensors that are actually running right now (a microphone that is still starting counts as running). */
   on(): Record<ConsentKey, boolean>;
   stop(names: ConsentKey[], why: string): Promise<void> | void;
+  /**
+   * A gateway frame arrived after the sensors were stopped for 65 s of silence (§6.2 rule 1): the sensors may be
+   * wanted again. Not called after any other stop — consent, quiet hours and `audio.ctl` have their own way back.
+   */
+  resume?(): void;
 }
 
 const NO_SENSORS: SensorControl = {
@@ -104,6 +111,8 @@ export interface ChannelDeps {
   config: ConfigStore;
   events?: NodeEvents;
   device?: { appVersion?: string; build?: number; display?: { w: number; h: number; density: number; fps_max: number } };
+  /** Capabilities beyond the Phase 1 three that this build really has (`mic` when the native microphone exists). */
+  extraCapabilities?: readonly string[];
   sensors?: SensorControl;
   /** Metadata only: topic, id, state, close codes. Never message text, never a token. */
   log?: (line: string) => void;
@@ -121,6 +130,8 @@ export const CONFIG_GET_MIN_GAP_MS = 10_000;
 export const SKEW_ALERT_MS = 5_000;
 export const SKEW_SAMPLES = 10;
 export const DEDUPE_SIZE = 256;
+/** §6.2 rule 1: no frame at all from the gateway (pong included) for this long and the microphone is released. */
+export const SENSOR_SILENCE_MS = 65_000;
 const SPEECH_GRACE_MS = 2_000;
 
 interface OpenAsk {
@@ -160,6 +171,10 @@ export class NodeChannel {
   private helloTimer: TimerHandle | null = null;
   private staleTimer: TimerHandle | null = null;
   private faceTimer: TimerHandle | null = null;
+  private silenceTimer: TimerHandle | null = null;
+  /** The sensors were stopped for 65 s of silence and a gateway frame has not come back yet. */
+  private silentStopped = false;
+  private features: LinkInfo['features'];
 
   private authFails = 0;
   private failedToken: string | null = null;
@@ -198,7 +213,7 @@ export class NodeChannel {
   }
 
   info(): LinkInfo {
-    return {
+    const info: LinkInfo = {
       kind: this.kind,
       sinceMs: this.since,
       reason: this.reason,
@@ -207,6 +222,14 @@ export class NodeChannel {
       rttMs: this.rttMs,
       configVersion: this.configVersion,
     };
+    // Only a live session has features; a key that is not there must not show up as `undefined`.
+    if (this.features && this.kind === 'live') info.features = this.features;
+    return info;
+  }
+
+  /** The native id of the socket in use, when it has one and the handshake is done (the microphone's uplink). */
+  nativeSocketId(): number | null {
+    return this.sock && this.handshaken && typeof this.sock.nativeId === 'number' ? this.sock.nativeId : null;
   }
 
   getConfig(): NodeConfig {
@@ -246,6 +269,7 @@ export class NodeChannel {
     this.urlAttempt = 0;
     this.authFails = 0;
     this.failedToken = null;
+    this.silentStopped = false;
     this.setKind('connecting');
     this.armStale();
     await this.connect();
@@ -413,6 +437,7 @@ export class NodeChannel {
         configVersion: this.configVersion,
         outbox: { pending: stats.pending, last_seq: stats.lastSeq },
         clockMs: this.helloSentAt,
+        extraCapabilities: this.deps.extraCapabilities,
       }),
     );
     this.clearTimer('helloTimer');
@@ -509,14 +534,14 @@ export class NodeChannel {
   }
 
   // ── timers ────────────────────────────────────────────────────────────
-  private clearTimer(name: 'retryTimer' | 'pingTimer' | 'helloTimer' | 'staleTimer' | 'faceTimer'): void {
+  private clearTimer(name: 'retryTimer' | 'pingTimer' | 'helloTimer' | 'staleTimer' | 'faceTimer' | 'silenceTimer'): void {
     const h = this[name];
     if (h !== null) this.clock.clearTimeout(h);
     this[name] = null;
   }
 
   private clearAllTimers(): void {
-    for (const n of ['retryTimer', 'pingTimer', 'helloTimer', 'staleTimer', 'faceTimer'] as const) this.clearTimer(n);
+    for (const n of ['retryTimer', 'pingTimer', 'helloTimer', 'staleTimer', 'faceTimer', 'silenceTimer'] as const) this.clearTimer(n);
   }
 
   private startPing(): void {
@@ -539,6 +564,30 @@ export class NodeChannel {
     this.clearTimer('staleTimer');
     const left = Math.max(0, this.lastFrameAt + this.staleS * 1000 - this.clock.now());
     this.staleTimer = this.clock.setTimeout(() => this.onStaleCheck(), left);
+    this.armSilence();
+  }
+
+  /**
+   * §6.2 rule 1: the sensors are released after 65 s without any gateway frame, long before the 120 s "PC offline"
+   * mark — a microphone nobody is listening to is the worst state. Same single-timer scheme as `armStale`.
+   */
+  private armSilence(): void {
+    this.clearTimer('silenceTimer');
+    if (!this.started || this.silentStopped) return;
+    const left = Math.max(0, this.lastFrameAt + SENSOR_SILENCE_MS - this.clock.now());
+    this.silenceTimer = this.clock.setTimeout(() => this.onSilenceCheck(), left);
+  }
+
+  private onSilenceCheck(): void {
+    this.silenceTimer = null;
+    if (!this.started || this.kind === 'repair' || this.kind === 'incompatible' || this.kind === 'stopped') return;
+    if (this.clock.now() - this.lastFrameAt < SENSOR_SILENCE_MS) {
+      this.armSilence();
+      return;
+    }
+    this.silentStopped = true;
+    this.log('no gateway frame for 65 s: sensors released');
+    void this.stopSensors(CONSENT_KEYS.slice(), 'silent');
   }
 
   private onStaleCheck(): void {
@@ -578,6 +627,16 @@ export class NodeChannel {
     const f = r.frame;
     if (!this.handshaken && f.type !== 'gw.hello' && f.type !== 'error') return;
     this.lastFrameAt = this.clock.now();
+    if (this.silentStopped) {
+      // The gateway is talking again: the sensors the 65 s rule released may be wanted back (the controller decides).
+      this.silentStopped = false;
+      this.armSilence();
+      try {
+        this.sensors.resume?.();
+      } catch {
+        this.log('sensor resume failed');
+      }
+    }
     switch (f.type) {
       case 'gw.hello':
         return this.onGwHello(f);
@@ -590,6 +649,10 @@ export class NodeChannel {
         return this.onConfig(f);
       case 'ask.close':
         this.closeAsk(f.question_id, f.reason, f.choice, true);
+        return;
+      case 'audio.ctl':
+        this.log(`audio.ctl ${f.mic}${f.reason ? ` ${f.reason}` : ''}`);
+        this.events.audio.emit({ type: 'ctl', mic: f.mic, reason: f.reason });
         return;
       case 'error':
         this.log(`gateway error ${f.code}${f.ref ? ` ref ${f.ref}` : ''}`);
@@ -614,6 +677,7 @@ export class NodeChannel {
     this.sessionId = f.session;
     this.heartbeatS = f.heartbeat_s;
     this.staleS = f.stale_s;
+    this.features = f.features ? { ...f.features } : undefined;
     this.attempt = 0;
     this.urlAttempt = 0;
     this.authFails = 0;

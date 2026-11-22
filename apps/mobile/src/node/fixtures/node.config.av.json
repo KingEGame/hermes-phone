@@ -1,0 +1,42 @@
+{
+  "type": "node.config",
+  "config_version": 9,
+  "issued_ms": 1795300000160,
+  "config": {
+    "consent": {
+      "mic": true,
+      "camera": true,
+      "sensors": false
+    },
+    "quiet_hours": "23:00-07:00",
+    "face": {
+      "caption": true
+    },
+    "audio": {
+      "source": "voice_communication",
+      "aec": true,
+      "ns": true,
+      "agc": false,
+      "gate_start": 0.35,
+      "gate_stop": 0.25,
+      "preroll_ms": 480,
+      "hangover_ms": 2100,
+      "chunk_frames": 3,
+      "tts_gate": 0.6,
+      "tts_min_voiced_ms": 150,
+      "duck_db": -12,
+      "volume": 0.7
+    },
+    "presence": {
+      "period_present_s": 30,
+      "period_absent_s": 10,
+      "burst_frames": 5,
+      "pose_every": 3,
+      "pause_above_c": 40,
+      "resume_below_c": 38
+    },
+    "thermal": {
+      "pause_heavy_above_c": 40
+    }
+  }
+}

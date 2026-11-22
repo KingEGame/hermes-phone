@@ -1,0 +1,18 @@
+{
+  "correlation_id": "c9f2d0a1e7b44c3a8d5e6f7a8b9c0d1e",
+  "seq": 0,
+  "utt": "c9f2d0a1e7b44c3a8d5e6f7a8b9c0d1e.0",
+  "pcm_path": "/home/kingwar/mate-data/pet/speak/c9f2d0a1e7b44c3a8d5e6f7a8b9c0d1e.0.s16",
+  "rate": 24000,
+  "samples": 93600,
+  "text": "Сейчас сделаю.",
+  "envelope": [
+    0.0,
+    0.12,
+    0.4,
+    0.55,
+    0.31,
+    0.18,
+    0.0
+  ]
+}

@@ -7,6 +7,7 @@ import {
   CLOSE,
   FrameError,
   KNOWN_TYPES,
+  MIC_CAPABILITY,
   PHASE1_CAPABILITIES,
   eventFrame,
   negotiate,
@@ -24,23 +25,48 @@ import { join } from 'node:path';
 /** Which way each fixture travels. `cmd.node.notify` is a bus payload, handled separately. */
 const DIRECTION: Record<string, Direction> = {
   'node.hello': 'node->gw',
+  'node.hello.av': 'node->gw',
   'node.config.ack': 'node->gw',
   ping: 'node->gw',
   bye: 'node->gw',
   'fact.node.status': 'node->gw',
   'fact.node.event': 'node->gw',
   'fact.owner.answer': 'node->gw',
+  'audio.start': 'node->gw',
+  'audio.chunk': 'node->gw',
+  'audio.end': 'node->gw',
+  'audio.hb': 'node->gw',
   'gw.hello': 'gw->node',
+  'gw.hello.features': 'gw->node',
   'node.config': 'gw->node',
+  'node.config.av': 'gw->node',
   pong: 'gw->node',
   ack: 'gw->node',
   'ask.close': 'gw->node',
   error: 'gw->node',
+  'audio.ctl': 'gw->node',
   'cmd.body.express': 'gw->node',
   'cmd.pet.speak': 'gw->node',
   'cmd.owner.ask': 'gw->node',
   'cmd.owner.tell': 'gw->node',
 };
+
+/**
+ * Fixtures of the speaker (MP-N16) and presence (MP-N17) cards: copied here so the manifest equals the Mate repo's, and
+ * checked to be JSON objects; their validators arrive with those cards. Nothing in this app sends or reads them yet.
+ */
+const LATER_CARDS = [
+  'cmd.node.speak',
+  'fact.node.tts',
+  'fact.presence.node',
+  'node_audio',
+  'node_presence',
+  'tts.begin',
+  'tts.chunk',
+  'tts.end',
+  'tts.state',
+  'tts.stop',
+];
 
 const names = readdirSync(FIXTURE_DIR)
   .filter((n) => n.endsWith('.json'))
@@ -57,12 +83,21 @@ function bad(frame: unknown, dir?: Direction): FrameError {
 }
 
 describe('fixtures', () => {
-  it('there are the 18 conformance fixtures', () => {
-    assert.equal(names.length, 18);
+  it('there are the 36 conformance fixtures (18 of protocol 1.0, 18 added by 1.1)', () => {
+    assert.equal(names.length, 36);
   });
 
-  it('every fixture file is covered by a direction or the bus-payload check', () => {
-    for (const n of names) assert.ok(n in DIRECTION || n === 'cmd.node.notify', `no direction for ${n}`);
+  it('every fixture file is covered by a direction, the bus-payload check or a later card', () => {
+    for (const n of names) assert.ok(n in DIRECTION || n === 'cmd.node.notify' || LATER_CARDS.includes(n), `no direction for ${n}`);
+  });
+
+  it('the fixtures of the speaker and presence cards are JSON objects and are not claimed by a validator yet', () => {
+    for (const n of LATER_CARDS) {
+      const f = fixture(n);
+      assert.equal(typeof f, 'object', n);
+      assert.ok(f !== null && !Array.isArray(f), n);
+      assert.ok(!(n in DIRECTION), n);
+    }
   });
 
   for (const n of Object.keys(DIRECTION)) {
@@ -91,7 +126,7 @@ describe('fixtures', () => {
 
   it('MANIFEST.sha256 matches the files and lists all of them', () => {
     assert.deepEqual(verifyDir(FIXTURE_DIR), []);
-    assert.equal(parseManifest(readFileSync(join(FIXTURE_DIR, 'MANIFEST.sha256'), 'utf8')).size, 18);
+    assert.equal(parseManifest(readFileSync(join(FIXTURE_DIR, 'MANIFEST.sha256'), 'utf8')).size, 36);
   });
 
   it('the manifest is equal to the Mate repo manifest when that repo is reachable', (t) => {
@@ -205,25 +240,30 @@ describe('validation rules (one per rule)', () => {
   });
 
   it('KNOWN_TYPES covers both families', () => {
-    for (const t of ['node.hello', 'gw.hello', 'node.config', 'node.config.ack', 'node.config.get', 'ping', 'pong', 'ack', 'ask.close', 'error', 'bye', 'event']) {
+    for (const t of ['node.hello', 'gw.hello', 'node.config', 'node.config.ack', 'node.config.get', 'ping', 'pong', 'ack', 'ask.close', 'error', 'bye', 'event', 'audio.start', 'audio.chunk', 'audio.end', 'audio.hb', 'audio.ctl']) {
       assert.ok(KNOWN_TYPES.includes(t), t);
     }
   });
 });
 
 describe('builders', () => {
-  it('node.hello declares only Phase 1 capabilities — no mic, camera or sensors', () => {
-    const h = nodeHello({
+  it('node.hello declares the Phase 1 capabilities; `mic` only when the build has the native microphone; never camera or sensors', () => {
+    const base = {
       nodeId: 'pixel7',
       installId: '3f9c1c2e-6a52-4a87-9d0e-0a8e5b0f7a11',
       token: 't',
       configVersion: 0,
       outbox: { pending: 0, last_seq: 0 },
       clockMs: 1,
-    });
+    };
+    const h = nodeHello(base);
     validateFrame(h, 'node->gw');
     assert.deepEqual(h.capabilities, [...PHASE1_CAPABILITIES]);
     for (const banned of ['mic', 'camera', 'sensors']) assert.ok(!(h.capabilities as string[]).includes(banned));
+    const withMic = nodeHello({ ...base, extraCapabilities: [MIC_CAPABILITY] });
+    validateFrame(withMic, 'node->gw');
+    assert.deepEqual(withMic.capabilities, ['face', 'notify', 'status', 'mic']);
+    for (const banned of ['camera', 'sensors', 'speaker']) assert.ok(!(withMic.capabilities as string[]).includes(banned));
   });
 
   it('eventFrame validates node->gw, with replay only when asked', () => {

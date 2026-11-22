@@ -65,6 +65,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       './plugins/with-share-target',
       // MP-N5: HOME launcher filter on MainActivity, so the app comes up as the desk face after unlock.
       './plugins/with-desk-launcher',
+      // MP-N15: the node microphone's foreground service (type microphone) and its permissions. No receiver, ever.
+      './plugins/with-node-sensors',
       // Launcher shortcuts: long-press the icon → new chat / dictate / last chat (shortcuts.xml).
       './plugins/with-app-shortcuts',
       // T11: audio recording

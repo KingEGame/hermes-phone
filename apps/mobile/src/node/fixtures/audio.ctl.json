@@ -1,0 +1,5 @@
+{
+  "type": "audio.ctl",
+  "mic": "pause",
+  "reason": "pc_not_listening"
+}

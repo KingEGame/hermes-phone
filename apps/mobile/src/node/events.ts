@@ -68,6 +68,8 @@ export interface LinkInfo {
   skewMs: number;
   rttMs: number | null;
   configVersion: number;
+  /** `gw.hello.features` of the live session (voice spec §2.8). Absent on an older gateway: no `audio.*` is sent then. */
+  features?: { audio?: number; tts?: number; presence?: number };
 }
 
 export interface ConfigEvent {
@@ -77,15 +79,23 @@ export interface ConfigEvent {
   rejected: string[];
 }
 
+/** `audio.ctl` from the gateway (voice spec §2.6): the PC is, or is no longer, listening to this microphone. */
+export interface AudioCtlEvent {
+  type: 'ctl';
+  mic: 'pause' | 'resume';
+  reason?: string;
+}
+
 export interface NodeEvents {
   face: Emitter<FaceEvent>;
   notify: Emitter<NotifyEvent>;
   link: Emitter<LinkInfo>;
   config: Emitter<ConfigEvent>;
+  audio: Emitter<AudioCtlEvent>;
 }
 
 export function createNodeEvents(): NodeEvents {
-  return { face: new Emitter(), notify: new Emitter(), link: new Emitter(), config: new Emitter() };
+  return { face: new Emitter(), notify: new Emitter(), link: new Emitter(), config: new Emitter(), audio: new Emitter() };
 }
 
 /** The app-wide instance. The channel takes its own through its deps, so tests never share state. */

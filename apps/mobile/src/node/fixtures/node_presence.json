@@ -1,0 +1,14 @@
+{
+  "ts": "2026-11-21T21:20:00-05:00",
+  "stale_after_s": 90,
+  "present": true,
+  "posture_label": "upright",
+  "confidence": 0.82,
+  "source": "node.pixel7",
+  "device": "pixel7",
+  "frames": 5,
+  "metrics": {
+    "upright_deg": 14.5
+  },
+  "period_s": 30
+}

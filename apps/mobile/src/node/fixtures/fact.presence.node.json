@@ -1,0 +1,18 @@
+{
+  "type": "event",
+  "topic": "fact.presence.node",
+  "id": "n-3f9c1c2e-L000041",
+  "ts": 1795300400000,
+  "live": true,
+  "payload": {
+    "present": true,
+    "posture": "upright",
+    "confidence": 0.82,
+    "upright_deg": 14.5,
+    "frames": 5,
+    "period_s": 30,
+    "burst_ms": 1380,
+    "stage": "pose",
+    "reason": ""
+  }
+}

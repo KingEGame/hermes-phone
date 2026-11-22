@@ -13,10 +13,23 @@ android {
     versionName '0.4.0'
     consumerProguardFiles 'proguard-rules.pro'
   }
+  testOptions {
+    unitTests.all {
+      // The pure microphone logic (NodeAudioCoreTest) finds the shared protocol fixtures from the module's directory.
+      it.workingDir = projectDir
+    }
+  }
 }
 
 dependencies {
   // Same OkHttp React Native already ships (one copy in the APK).
   implementation 'com.squareup.okhttp3:okhttp:4.9.2'
   implementation 'androidx.core:core:1.13.1'
+  // MP-N15: Silero VAD (assets/silero_vad.onnx) for the node microphone's gate. The `ai.onnxruntime` API is the same as the
+  // desktop jar, which is how SileroOrt is checked against the reference on a JVM (scripts/kotlin-jvm-harness.sh).
+  implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
+
+  // JVM unit tests of the gate, chunker, queue and frame builders (NodeAudioCore.kt has no Android in it):
+  //   ./gradlew :hermes-background:testDebugUnitTest      or, without Gradle:  bash scripts/kotlin-jvm-test.sh
+  testImplementation 'junit:junit:4.13.2'
 }

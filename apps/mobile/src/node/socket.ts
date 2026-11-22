@@ -21,6 +21,11 @@ class NativeNodeSocket implements ChannelSocket {
   private state: 0 | 1 | 2 | 3 = 0;
   private unsubs: Array<() => void> = [];
 
+  /** The native socket id: the microphone sends its `audio.*` frames on this socket from native code (MP-N15). */
+  get nativeId(): number {
+    return this.id;
+  }
+
   constructor(url: string) {
     const id = HermesBackground.openSocket(url);
     if (id == null) throw new Error('native socket unavailable');

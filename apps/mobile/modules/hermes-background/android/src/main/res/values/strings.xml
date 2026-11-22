@@ -14,4 +14,8 @@
   <string name="hermes_not_sent_locked">Разблокируйте телефон, чтобы отправить</string>
   <!-- Body of a reply card when the text is hidden (previews off, or the app is locked and the phone is locked) -->
   <string name="hermes_replied">Hermes replied</string>
+  <!-- Mate node microphone (MP-N15): the always-visible notice while the microphone is open -->
+  <string name="hermes_node_mic_channel">Микрофон Mate</string>
+  <string name="hermes_node_mic_title">Mate слушает</string>
+  <string name="hermes_node_mic_text">Микрофон включён. Выключается с ПК или в настройках.</string>
 </resources>

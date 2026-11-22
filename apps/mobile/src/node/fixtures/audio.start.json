@@ -1,0 +1,13 @@
+{
+  "type": "audio.start",
+  "stream": "a-3f9c1c2e-0041",
+  "codec": "pcm_s16le",
+  "rate": 16000,
+  "ch": 1,
+  "frame_ms": 30,
+  "t0_ms": 1795300123400,
+  "preroll_ms": 480,
+  "src": "voice_communication",
+  "aec": true,
+  "tts": false
+}
