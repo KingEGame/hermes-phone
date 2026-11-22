@@ -51,6 +51,17 @@ export default ({ config }: ConfigContext): ExpoConfig => {
           android: {
             enableProguardInReleaseBuilds: true,
             enableShrinkResourcesInReleaseBuilds: true,
+            // MP-N17: MediaPipe tasks ship AutoValue's shaded javapoet, which references the
+            // compile-time javax.lang.model API that Android does not have. R8 must not fail on it
+            // (rules from android/app/build/outputs/mapping/release/missing_rules.txt).
+            extraProguardRules: [
+              '-dontwarn javax.lang.model.SourceVersion',
+              '-dontwarn javax.lang.model.element.Element',
+              '-dontwarn javax.lang.model.element.ElementKind',
+              '-dontwarn javax.lang.model.type.TypeMirror',
+              '-dontwarn javax.lang.model.type.TypeVisitor',
+              '-dontwarn javax.lang.model.util.SimpleTypeVisitor8',
+            ].join('\n'),
           },
         },
       ],
