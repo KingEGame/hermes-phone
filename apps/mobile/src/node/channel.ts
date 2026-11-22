@@ -232,6 +232,26 @@ export class NodeChannel {
     return this.sock && this.handshaken && typeof this.sock.nativeId === 'number' ? this.sock.nativeId : null;
   }
 
+  /**
+   * A frame of the gateway arrived that never reaches JS (the `tts.*` frames are played natively, MP-N16): the PC is
+   * talking, so the 120 s "PC offline" rule and the 65 s sensor rule see it exactly like a pong. Only the live socket
+   * counts (`socketId`, when the native side says which one it was), and nothing before the handshake.
+   */
+  touch(socketId?: number | null): void {
+    if (!this.started || !this.handshaken || !this.sock) return;
+    if (typeof socketId === 'number' && socketId !== this.sock.nativeId) return;
+    this.lastFrameAt = this.clock.now();
+    if (this.silentStopped) {
+      this.silentStopped = false;
+      this.armSilence();
+      try {
+        this.sensors.resume?.();
+      } catch {
+        this.log('sensor resume failed');
+      }
+    }
+  }
+
   getConfig(): NodeConfig {
     return this.config;
   }

@@ -256,6 +256,72 @@ describe('channel: silence, "PC offline" and staleness', () => {
     }
     assert.deepEqual(calmReasons(r), []);
   });
+
+  // MP-N16: the tts.* frames are played natively and never reach JS; the native side says "a frame came" instead.
+  it('touch(): a native-only frame counts as a frame from the PC — no "offline" while the speaker is being fed', async () => {
+    const r = await live();
+    await r.clock.advance(100 * S);
+    r.ch.touch(r.sock().nativeId);
+    await r.clock.advance(100 * S); // 200 s since the last JS frame, 100 s since the touch
+    assert.equal(r.ch.info().kind, 'live');
+    assert.deepEqual(calmReasons(r), []);
+    await r.clock.advance(21 * S); // 121 s since the touch
+    assert.equal(r.ch.info().kind, 'offline');
+  });
+
+  it('touch(): the 65 s sensor rule sees it too, and a touch after the release brings the sensors back', async () => {
+    let resumed = 0;
+    const running = { mic: true, camera: false, sensors: false };
+    const stops: string[] = [];
+    const r = await live({
+      sensors: {
+        on: () => ({ ...running }),
+        stop: (_names, why) => {
+          stops.push(why);
+          running.mic = false;
+        },
+        resume: () => {
+          resumed++;
+        },
+      },
+    });
+    await r.clock.advance(60 * S);
+    r.ch.touch(r.sock().nativeId);
+    await r.clock.advance(60 * S); // 120 s since the last JS frame but only 60 s since the touch
+    assert.deepEqual(stops, []);
+    await r.clock.advance(6 * S);
+    assert.deepEqual(stops, ['silent'], '65 s after the touch the sensors are released');
+    r.ch.touch(r.sock().nativeId);
+    assert.equal(resumed, 1, 'the next frame of any kind lets the sensors come back');
+  });
+
+  it('touch(): a frame from another socket, one before the handshake and one after stop() are ignored', async () => {
+    const r = await started();
+    r.ch.touch(r.sock().nativeId); // not handshaken yet
+    r.sock().open();
+    await settle();
+    r.ch.touch(r.sock().nativeId);
+    await r.goLive();
+    await r.clock.advance(100 * S);
+    r.ch.touch(9_999); // some older socket
+    await r.clock.advance(21 * S);
+    assert.equal(r.ch.info().kind, 'offline', 'the foreign touch changed nothing');
+    const r2 = await live();
+    r2.ch.stop();
+    r2.ch.touch(r2.sock().nativeId);
+    assert.equal(r2.ch.info().kind, 'stopped');
+  });
+});
+
+describe('channel: tts frames', () => {
+  it('a tts.* frame that reaches JS anyway (a build without the native speaker) is ignored and does not count as a frame', async () => {
+    const r = await live();
+    await r.clock.advance(100 * S);
+    r.sock().recv(fixture('tts.stop'));
+    await settle();
+    await r.clock.advance(21 * S);
+    assert.equal(r.ch.info().kind, 'offline');
+  });
 });
 
 describe('channel: clock skew (§4.2)', () => {

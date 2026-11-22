@@ -74,18 +74,36 @@ class HermesBackgroundModule : Module() {
     Function("openSocket") { url: String ->
       val http = clientForSocket()
       val id = nextSocketId.getAndIncrement()
+      // MP-N16: `tts.*` frames are played natively and never reach JS. This is the speaker's way back (`tts.state`).
+      var speakerUplink: NodeAudio.Uplink? = null
       val ws = http.newWebSocket(Request.Builder().url(url).build(), object : okhttp3.WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
           emit("onSocketOpen", mapOf("id" to id))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+          // Key order is not a contract (the gateway today writes `"type"` first, its canonical JSON sorts keys): search for it, never prefix-match.
+          if (SpeakerFrames.looksLikeTts(text)) {
+            val up = speakerUplink ?: object : NodeAudio.Uplink {
+              override fun send(text: String): Boolean = webSocket.send(text)
+              override fun queuedBytes(): Long = webSocket.queueSize()
+            }.also { speakerUplink = it }
+            val kind = NodeSpeaker.onFrame(context, id, up, text)
+            // The channel's `touch()` and its 120 s / 65 s rules must still see these frames: one light event, not the
+            // frame — every control frame, and at most four a second for the back-to-back chunks.
+            if (kind != null && (kind != "chunk" || System.currentTimeMillis() - lastNodeFrameAt.get() >= NODE_FRAME_MIN_MS)) {
+              lastNodeFrameAt.set(System.currentTimeMillis())
+              emit("onNodeFrame", mapOf("id" to id))
+            }
+            return
+          }
           emit("onSocketMessage", mapOf("id" to id, "text" to text))
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
           sockets.remove(id)
           NodeAudio.onSocketClosed(id) // the microphone's uplink dies with its socket (nothing is replayed)
+          NodeSpeaker.onSocketClosed(id) // and so does the speaker: nobody can be told what it plays any more
           emit("onSocketClose", mapOf<String, Any?>(
             "id" to id,
             "code" to code,
@@ -96,6 +114,7 @@ class HermesBackgroundModule : Module() {
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
           sockets.remove(id)
           NodeAudio.onSocketClosed(id)
+          NodeSpeaker.onSocketClosed(id)
           emit("onSocketClose", mapOf<String, Any?>(
             "id" to id,
             "code" to 1006,
@@ -115,6 +134,7 @@ class HermesBackgroundModule : Module() {
     Function("closeSocket") { id: Int ->
       sockets.remove(id)?.close(1000, "closed from app")
       NodeAudio.onSocketClosed(id)
+      NodeSpeaker.onSocketClosed(id)
     }
 
     // Mate node microphone (MP-N15). JS decides WHEN (visible desk activity, consent, quiet hours, yield) and calls
@@ -147,6 +167,21 @@ class HermesBackgroundModule : Module() {
 
     Function("nodeAudioState") {
       NodeAudio.state
+    }
+
+    // Mate node speaker (MP-N16). The `tts.*` frames never reach JS: the module hands them to NodeSpeaker on the socket's
+    // own thread. JS only sets the volume / duck depth (the same `node.config.audio` group) and listens to `onNodeTts`.
+    Function("nodeSpeakerConfig") { config: Map<String, Any?> ->
+      NodeSpeaker.setConfig(AudioConfig.fromMap(config))
+    }
+
+    Function("nodeSpeakerStop") { reason: String ->
+      NodeSpeaker.stop(reason)
+    }
+
+    // The face's listening meter (§6.3): the level of the last ~30 ms of the node microphone, dBFS; -120 when it is not listening.
+    Function("nodeAudioLevel") {
+      NodeAudio.levelNowDb()
     }
 
     // Mate node (Phase 1): read-only device state, cards with answer buttons. The channel is JS.
@@ -195,6 +230,7 @@ class HermesBackgroundModule : Module() {
     OnCreate {
       NodeBridge.answerListener = { emit("onNodeAnswer", mapOf<String, Any?>()) }
       NodeAudio.onEvent = { emit("onNodeAudio", it) }
+      NodeSpeaker.onEvent = { emit("onNodeTts", it) }
     }
 
     OnDestroy {
@@ -202,10 +238,19 @@ class HermesBackgroundModule : Module() {
       // A reloaded or destroyed JS runtime cannot supervise the microphone any more: it is released (fail closed).
       NodeAudio.onEvent = null
       NodeAudio.stop("stopped", "module_destroyed")
+      NodeSpeaker.onEvent = null
+      NodeSpeaker.stop("module_destroyed")
     }
 
     // Single Events(...) call: repeated calls overwrite eventsDefinition (last one wins),
     // and sendEvent() rejects any name not in the final list ("Unsupported event").
-    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer", "onNodeAudio")
+    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer", "onNodeAudio", "onNodeTts", "onNodeFrame")
+  }
+
+  private val lastNodeFrameAt = java.util.concurrent.atomic.AtomicLong(0)
+
+  private companion object {
+    /** The chunks of one sentence arrive back to back; the channel needs to hear about them, not about each. */
+    const val NODE_FRAME_MIN_MS = 250L
   }
 }

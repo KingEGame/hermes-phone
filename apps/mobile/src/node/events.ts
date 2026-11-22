@@ -86,16 +86,38 @@ export interface AudioCtlEvent {
   reason?: string;
 }
 
+/**
+ * What the native speaker reports (MP-N16, voice spec §4.2–§4.4, §4.7). The audio never reaches JS; these are the times and
+ * the envelope the face and the indicators need.
+ *
+ *  - `started`: a sentence became audible. `startedLocalMs` is the first AUDIBLE sample on THIS phone's clock (the
+ *    speaker's own timestamp), which is what the mouth is anchored to — not the time this event was handled.
+ *  - `ended`: it finished (`done`), was cut (`stopped`: barge-in, a newer reply) or could not play (`failed`).
+ *  - `duck`: the owner's voice opened the mic gate while we play (on), or the 1.5 s hold ran out (off).
+ */
+export type TtsEvent =
+  | { type: 'started'; utt: string; corr: string; seq: number; startedLocalMs: number; envelope: number[] }
+  | { type: 'ended'; utt: string; corr: string; state: 'done' | 'stopped' | 'failed'; playedMs: number; reason: string }
+  | { type: 'duck'; on: boolean };
+
 export interface NodeEvents {
   face: Emitter<FaceEvent>;
   notify: Emitter<NotifyEvent>;
   link: Emitter<LinkInfo>;
   config: Emitter<ConfigEvent>;
   audio: Emitter<AudioCtlEvent>;
+  tts: Emitter<TtsEvent>;
 }
 
 export function createNodeEvents(): NodeEvents {
-  return { face: new Emitter(), notify: new Emitter(), link: new Emitter(), config: new Emitter(), audio: new Emitter() };
+  return {
+    face: new Emitter(),
+    notify: new Emitter(),
+    link: new Emitter(),
+    config: new Emitter(),
+    audio: new Emitter(),
+    tts: new Emitter(),
+  };
 }
 
 /** The app-wide instance. The channel takes its own through its deps, so tests never share state. */

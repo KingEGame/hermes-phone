@@ -71,6 +71,7 @@ function bench(over: { consent?: boolean; active?: boolean; socketId?: number | 
   const events: NodeEventPayload[] = [];
   const nodeMic: boolean[] = [];
   const changes: string[] = [];
+  const gates: boolean[] = [];
   const ctl = new NodeAudioController({
     native,
     clock,
@@ -81,6 +82,7 @@ function bench(over: { consent?: boolean; active?: boolean; socketId?: number | 
     minutesNow: () => w.minutes,
     emitEvent: (e) => events.push(e),
     onChange: (s) => changes.push(s),
+    onGate: (open) => gates.push(open),
     setNodeMic: (on) => nodeMic.push(on),
   });
   ctl.start();
@@ -92,6 +94,7 @@ function bench(over: { consent?: boolean; active?: boolean; socketId?: number | 
     events,
     nodeMic,
     changes,
+    gates,
     cfg: () => cfg,
     /** Replace the config the way the channel does: previous and next go to the controller. */
     setConfig(mutate: (c: NodeConfig) => void) {
@@ -799,6 +802,59 @@ function walk(dir: string, accept: (p: string) => boolean, out: string[] = []): 
   return out;
 }
 
+describe('microphone: the gate and the indicator (MP-N16, §6.3)', () => {
+  it('the phone\'s own gate is reported at once, only on a change, and reads as `gate` only while listening', () => {
+    const b = bench();
+    b.live();
+    b.listening();
+    assert.deepEqual(b.ctl.indicator(), { state: 'listening', why: null, gate: false });
+    b.native.emit({ type: 'gate', open: true });
+    b.native.emit({ type: 'gate', open: true }); // the same value again changes nothing
+    assert.deepEqual(b.gates, [true]);
+    assert.equal(b.ctl.indicator().gate, true);
+    b.native.emit({ type: 'gate', open: false });
+    assert.deepEqual(b.gates, [true, false]);
+    assert.equal(b.ctl.indicator().gate, false);
+  });
+
+  it('a gate that was open when the microphone stopped does not come back with the next start', () => {
+    const b = bench();
+    b.live();
+    b.listening();
+    b.native.emit({ type: 'gate', open: true });
+    b.ctl.onCtl({ mic: 'pause', reason: 'pc_not_listening' });
+    assert.equal(b.ctl.indicator().gate, false, 'not listening: no gate');
+    b.ctl.onCtl({ mic: 'resume' });
+    b.listening();
+    assert.equal(b.ctl.indicator().gate, false, 'a new AudioRecord starts with a closed gate');
+  });
+
+  it('says why the microphone is not wanted: consent, quiet hours, the PC\'s pause, the owner\'s dictation', () => {
+    const consent = bench({ consent: false });
+    consent.live();
+    assert.deepEqual(consent.ctl.indicator(), { state: 'stopped', why: 'consent', gate: false });
+
+    const quiet = bench({ quiet: '22:00-07:00', minutes: 23 * 60 });
+    quiet.live();
+    assert.deepEqual(quiet.ctl.indicator(), { state: 'stopped', why: 'quiet_hours', gate: false });
+
+    const paused = bench();
+    paused.live();
+    paused.listening();
+    paused.ctl.onCtl({ mic: 'pause', reason: 'pc_not_listening' });
+    assert.deepEqual(paused.ctl.indicator(), { state: 'paused', why: 'pc_not_listening', gate: false });
+    paused.ctl.onCtl({ mic: 'resume' });
+    assert.equal(paused.ctl.indicator().why, null);
+
+    const yielded = bench();
+    yielded.live();
+    yielded.listening();
+    yielded.w.busy = true;
+    yielded.ctl.onMicChange();
+    assert.deepEqual(yielded.ctl.indicator(), { state: 'yielded', why: 'yield', gate: false });
+  });
+});
+
 describe('boundaries of this card', () => {
   const CAMERA = /expo-camera|CameraManager|CameraDevice|android\.hardware\.camera|androidx\.camera|CameraX|ImageReader|camera2|FOREGROUND_SERVICE_TYPE_CAMERA|\.CAMERA\b/;
   const moduleKt = walk(join(MOBILE, 'modules', 'hermes-background'), (p) => p.endsWith('.kt') || p.endsWith('AndroidManifest.xml'));
@@ -819,7 +875,7 @@ describe('boundaries of this card', () => {
       const base = f.split('/').at(-1)!;
       const text = readFileSync(f, 'utf8');
       const refersToAudio = /NodeAudio\b|NodeAudioService/.test(text);
-      if (['NodeAudio.kt', 'NodeAudioService.kt', 'HermesBackgroundModule.kt', 'NodeAudioCore.kt', 'SileroOrt.kt'].includes(base) || base === 'NodeAudioCoreTest.kt') continue;
+      if (['NodeAudio.kt', 'NodeAudioService.kt', 'HermesBackgroundModule.kt', 'NodeAudioCore.kt', 'SileroOrt.kt', 'NodeSpeaker.kt'].includes(base) || base === 'NodeAudioCoreTest.kt') continue;
       assert.ok(!refersToAudio, `${base} must not touch the microphone`);
     }
     const callers = moduleKt.filter((f) => /NodeAudio\.start\(/.test(readFileSync(f, 'utf8'))).map((f) => f.split('/').at(-1));
