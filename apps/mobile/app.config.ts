@@ -61,6 +61,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
               '-dontwarn javax.lang.model.type.TypeMirror',
               '-dontwarn javax.lang.model.type.TypeVisitor',
               '-dontwarn javax.lang.model.util.SimpleTypeVisitor8',
+              // MP-N17: MediaPipe's JNI layer looks up its Java classes and protobuf messages by name;
+              // R8 renaming them makes FaceDetector/PoseLandmarker.createFromOptions throw RuntimeException.
+              '-keep class com.google.mediapipe.** { *; }',
+              '-keep class com.google.protobuf.** { *; }',
+              '-dontwarn com.google.mediapipe.**',
             ].join('\n'),
           },
         },

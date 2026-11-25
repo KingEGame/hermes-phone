@@ -355,7 +355,7 @@ internal object NodePresence {
       )
       Models(face, pose).also { models = it }
     } catch (e: Exception) {
-      Log.w(TAG, "models: ${e.javaClass.simpleName}")
+      Log.w(TAG, "models: ${e.javaClass.simpleName}: ${e.message?.take(200)}")
       null
     }
   }
