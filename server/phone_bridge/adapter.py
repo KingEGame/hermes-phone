@@ -29,6 +29,8 @@ import socket
 import sqlite3
 import ssl
 import subprocess
+import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -108,6 +110,7 @@ CHUNK_SIZE_MAX = 8 * 1024 * 1024
 UPLOAD_EXPIRES_HOURS = 24
 # T16: TLS
 TLS_DIR = "tls"                 # relative to phone_bridge home
+_TLS_LOCK = threading.Lock()     # one leaf re-issue at a time in this process
 # T15: presence mirror
 PRESENCE_FILE = "state/presence.json"  # relative to mate-data
 PRESENCE_DEBOUNCE_S = 2
@@ -1167,10 +1170,19 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             # T16: addresses changed since the leaf was issued (PC roamed to a new
             # Wi-Fi/Tailscale IP) -> re-issue the leaf in the background and re-cert
             # the listener so https://<new-address> verifies for pinned-root phones.
-            if (self._ssl_ctx and not self._reissuing
-                    and await asyncio.to_thread(self._leaf_sans_changed, self._addresses)):
+            # The flag is taken BEFORE the await: two requests arriving together both passed the
+            # check while the first was still comparing SANs, and two re-issues raced over the same
+            # files (2026-11-27: cert.pem from one, key.pem from the other).
+            if self._ssl_ctx and not self._reissuing:
                 self._reissuing = True
-                asyncio.get_running_loop().create_task(self._reissue_leaf_task())
+                try:
+                    changed = await asyncio.to_thread(self._leaf_sans_changed, self._addresses)
+                except Exception:
+                    changed = False
+                if changed:
+                    asyncio.get_running_loop().create_task(self._reissue_leaf_task())
+                else:
+                    self._reissuing = False
         return self._addresses
 
     async def _hub_info(self) -> dict[str, Any]:
@@ -1914,7 +1926,15 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
 
     def _tls_reissue_leaf(self) -> Optional[ssl.SSLContext]:
         """Generate the root CA (first run only) and (re)issue the leaf for the current
-        addresses; build an SSL context over the full chain. Runs in a worker thread."""
+        addresses; build an SSL context over the full chain. Runs in a worker thread.
+
+        One re-issue at a time (process lock), built in a scratch directory, the pair checked,
+        then moved into place file by file. Other readers of cert.pem/key.pem (the Mate node
+        gateway) never see a key from one run next to a certificate from another."""
+        with _TLS_LOCK:
+            return self._tls_reissue_leaf_locked()
+
+    def _tls_reissue_leaf_locked(self) -> Optional[ssl.SSLContext]:
         tls_dir = self._tls_dir
         root_cert, root_key = tls_dir / "root-ca.pem", tls_dir / "root-ca.key"
         leaf, key, csr, ext = (tls_dir / "leaf.pem", tls_dir / "key.pem",
@@ -1933,6 +1953,11 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
                 root_key.chmod(0o600)
                 root_cert.chmod(0o644)
             sans = self._tls_sans()
+            final = {"leaf.csr": csr, "leaf.ext": ext, "leaf.pem": leaf, "key.pem": key,
+                     "cert.pem": cert, "leaf.sans": sans_file}
+            work = Path(tempfile.mkdtemp(prefix=".reissue-", dir=tls_dir))
+            leaf, key, csr, ext = (work / "leaf.pem", work / "key.pem", work / "leaf.csr", work / "leaf.ext")
+            cert, sans_file = work / "cert.pem", work / "leaf.sans"
             subprocess.run([
                 "openssl", "req", "-new", "-newkey", "rsa:2048", "-sha256", "-nodes",
                 "-keyout", str(key), "-out", str(csr), "-subj", "/CN=Hermes Phone Bridge",
@@ -1953,16 +1978,23 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             key.chmod(0o600)
             cert.chmod(0o644)
             sans_file.write_text(sans, encoding="utf-8")
+            ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            try:
+                ctx.load_cert_chain(str(cert), str(key))      # the new pair, before it replaces anything
+            except Exception as e:
+                logger.warning("[phone] cannot load TLS chain: %s", e)
+                return None
+            # key before cert, the SAN record last: a crash in between leaves leaf.sans stale,
+            # so the next address check re-issues instead of trusting a half-moved pair.
+            for name in ("leaf.csr", "leaf.ext", "leaf.pem", "key.pem", "cert.pem", "leaf.sans"):
+                os.replace(work / name, final[name])
+            return ctx
         except (subprocess.CalledProcessError, FileNotFoundError, OSError) as e:
             logger.warning("[phone] cannot issue TLS leaf (openssl missing?): %s", e)
             return None
-        ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        try:
-            ctx.load_cert_chain(str(cert), str(key))
-        except Exception as e:
-            logger.warning("[phone] cannot load TLS chain: %s", e)
-            return None
-        return ctx
+        finally:
+            if "work" in locals():
+                shutil.rmtree(work, ignore_errors=True)
 
     def _ensure_tls(self) -> Optional[ssl.SSLContext]:
         """Load the TLS chain for the bridge, issuing/re-issuing the leaf as needed.
