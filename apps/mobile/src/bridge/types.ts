@@ -246,6 +246,67 @@ export interface MemoryResponse {
   available: boolean;
 }
 
+/**
+ * One memory (an entity a note names) inside a graph document. The PC sends the shape
+ * `@supermemory/memory-graph` consumes; the app only reads what it needs and passes the rest through.
+ */
+export interface MemoryGraphMemory {
+  id: string;
+  memory: string;
+  memoryRelations?: Record<string, 'updates' | 'extends' | 'derives'> | null;
+  isLatest?: boolean;
+  isForgotten?: boolean;
+  [key: string]: unknown;
+}
+
+/** One vault note as a graph document (`id` is `note:<note id>`). */
+export interface MemoryGraphDocument {
+  id: string;
+  title: string | null;
+  documentType: string;
+  createdAt: string;
+  updatedAt: string;
+  summary?: string | null;
+  url?: string | null;
+  /** The project slug, `user` for facts about the owner, `unsorted` for a note without a project. */
+  spaceContainerTag?: string | null;
+  metadata?: { project?: string | null; scope?: string; pinned?: boolean; archived?: boolean; agent?: string } | null;
+  memories: MemoryGraphMemory[];
+  [key: string]: unknown;
+}
+
+export interface MemoryGraphStats {
+  documents: number;
+  memories: number;
+  edges: { derives: number; updates: number; extends: number };
+}
+
+/** `GET /v1/memory/graph`: the whole vault as one graph. `truncated` = the PC cut the oldest notes (8 MB cap). */
+export interface MemoryGraphResponse {
+  available: boolean;
+  documents: MemoryGraphDocument[];
+  stats: MemoryGraphStats;
+  truncated: boolean;
+}
+
+/** `GET /v1/memory/note`: one note for the sheet a graph tap opens. */
+export interface MemoryNote {
+  id: string;
+  title: string;
+  project: string | null;
+  scope: string;
+  date: string | null;
+  agent: string;
+  essence: string;
+  pinned: boolean;
+  archived: boolean;
+  body: string;
+  bodyTruncated: boolean;
+  claims: Array<{ subject?: string; predicate?: string; object?: string; kind?: string; confidence?: unknown }>;
+  entities: Array<{ name: string; type: string; project: string; aliases: string[] }>;
+  links: Array<{ from: string; rel: string; to: string }>;
+}
+
 /** The letter the «Изменения» list shows: modified, added, deleted, renamed/copied, unmerged. */
 export type GitFileStatus = 'M' | 'A' | 'D' | 'R' | 'C' | 'U';
 

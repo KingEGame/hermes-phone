@@ -1,7 +1,9 @@
 /**
  * «Память»: what Hermes already knows about X, read straight from the PC's brain vault
  * (`GET /v1/memory/search`). One search box, one card per note — the matching line with the query
- * highlighted, the note's project and day underneath. Read-only by design: nothing here can change
+ * highlighted, the note's project and day underneath. A «Список | Граф» switch swaps the list for the
+ * whole vault drawn as one graph (`MemoryGraphView`, a WebView page); the search then lights up the notes
+ * it found, and a tap on a node opens the note (`MemoryNoteSheet`). Read-only by design: nothing here can change
  * the owner's memory, and the screen is reachable only on a paired phone (normal bridge auth).
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -11,6 +13,9 @@ import { Search as SearchIcon, X } from 'lucide-react-native';
 import { useBridge } from '../bridge/BridgeProvider';
 import { describeError } from '../bridge/errors';
 import type { MemoryResponse } from '../bridge/types';
+import { MemoryGraphView } from '../components/MemoryGraphView';
+import { MemoryNoteSheet } from '../components/MemoryNoteSheet';
+import { highlightIds } from '../memory/graph';
 import {
   memoryMeta,
   parseMemoryResponse,
@@ -37,6 +42,10 @@ export function MemoryScreen(_props: ScreenProps<'Memory'>) {
   const [tick, setTick] = useState(0);
   /** Only the newest request may touch state — typing faster than the PC answers is normal. */
   const requestId = useRef(0);
+  /** «Список | Граф»: the same search box drives both — the graph lights up the notes it found. */
+  const [mode, setMode] = useState<'list' | 'graph'>('list');
+  /** The note a graph tap opened (`note:<id>`). */
+  const [openNote, setOpenNote] = useState<string | null>(null);
 
   useEffect(() => {
     const q = query.trim();
@@ -71,6 +80,7 @@ export function MemoryScreen(_props: ScreenProps<'Memory'>) {
   }, [query, tick, bridge.client, bridge.pairing.pcName]);
 
   const cards = useMemo(() => (page ? toMemoryCards(page) : []), [page]);
+  const highlighted = useMemo(() => highlightIds(cards.map((c) => c.id)), [cards]);
   const typed = query.trim();
   const unavailable = page != null && !page.available;
 
@@ -122,6 +132,21 @@ export function MemoryScreen(_props: ScreenProps<'Memory'>) {
         ) : null}
       </View>
 
+      <View style={styles.modes} accessibilityRole="tablist">
+        {(['list', 'graph'] as const).map((m) => (
+          <Pressable
+            key={m}
+            onPress={() => setMode(m)}
+            style={[styles.mode, mode === m && styles.modeOn]}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: mode === m }}
+            testID={`memory-mode-${m}`}
+          >
+            <Text style={[styles.modeText, mode === m && styles.modeTextOn]}>{m === 'list' ? 'Список' : 'Граф'}</Text>
+          </Pressable>
+        ))}
+      </View>
+
       {error ? (
         <View style={styles.banner}>
           <Text style={styles.bannerText}>{error}</Text>
@@ -133,6 +158,14 @@ export function MemoryScreen(_props: ScreenProps<'Memory'>) {
         </View>
       ) : null}
 
+      {mode === 'graph' ? (
+        <MemoryGraphView
+          client={bridge.client}
+          pcName={bridge.pairing.pcName}
+          highlightIds={highlighted}
+          onOpenNote={setOpenNote}
+        />
+      ) : (
       <FlatList
         data={cards}
         keyExtractor={(card) => card.id}
@@ -179,6 +212,13 @@ export function MemoryScreen(_props: ScreenProps<'Memory'>) {
         contentContainerStyle={{ paddingBottom: spacing.xxl }}
         testID="memory-list"
       />
+      )}
+      <MemoryNoteSheet
+        noteId={openNote}
+        client={bridge.client}
+        pcName={bridge.pairing.pcName}
+        onClose={() => setOpenNote(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -198,6 +238,18 @@ const makeStyles = (colors: Palette) => StyleSheet.create({
     borderColor: colors.border,
   },
   input: { flex: 1, fontSize: type.body, color: colors.text, paddingVertical: spacing.xs },
+  modes: {
+    flexDirection: 'row',
+    marginHorizontal: spacing.md,
+    marginBottom: spacing.xs,
+    padding: 3,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surfaceMuted,
+  },
+  mode: { flex: 1, minHeight: 36, alignItems: 'center', justifyContent: 'center', borderRadius: radii.pill },
+  modeOn: { backgroundColor: colors.surface },
+  modeText: { fontSize: type.meta, color: colors.muted },
+  modeTextOn: { color: colors.text, fontWeight: weight.semibold },
   banner: {
     backgroundColor: colors.warnSoft,
     paddingHorizontal: spacing.md,

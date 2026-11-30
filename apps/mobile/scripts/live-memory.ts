@@ -8,6 +8,17 @@
  */
 import { BridgeClient } from '../src/bridge/client';
 import { parseMemoryResponse, toMemoryCards, memoryMeta } from '../src/memory/results';
+import {
+  graphRequest,
+  graphSummary,
+  highlightIds,
+  noteIdOf,
+  parseGraphResponse,
+  projectChips,
+  toNoteView,
+  truncatedNotice,
+  visibleHighlightCount,
+} from '../src/memory/graph';
 
 const [baseUrl, pairId, code] = process.argv.slice(2);
 if (!code) throw new Error('usage: live-memory.ts <baseUrl> <pairId> <code>');
@@ -67,6 +78,43 @@ async function main(): Promise<void> {
   // A search must never age the owner's memory: brain's own recall log stays untouched.
   const stale = await client.memory('session', { limit: 1 });
   check('a repeated search is stable', parseMemoryResponse(stale).items.length > 0);
+
+  // «Список | Граф»: the graph, the way the app asks for it by default (archive left out).
+  const anonGraph = await anonymous.memoryGraph(graphRequest(false)).then(
+    () => null,
+    (err: { status?: number }) => err.status,
+  );
+  check('memory graph without a device token is refused (401)', anonGraph === 401, String(anonGraph));
+
+  const started = Date.now();
+  const raw = await client.memoryGraph(graphRequest(false));
+  const ms = Date.now() - started;
+  const graph = parseGraphResponse(raw);
+  const bytes = JSON.stringify(raw).length;
+  check('the graph is available and has documents', graph.available && graph.documents.length > 0,
+    `${graphSummary(graph)}, ${(bytes / 1048576).toFixed(1)} MB, ${ms} ms`);
+  check('the default graph (archived=0) is not cut', !graph.truncated && truncatedNotice(graph) === null);
+  check('every document is a note: node with memories', graph.documents.every((d) => d.id.startsWith('note:') && Array.isArray(d.memories)));
+  check('no forgotten note sneaks into archived=0', graph.documents.every((d) => d.metadata?.archived !== true));
+  const chips = projectChips(graph.documents);
+  check('project chips are built from the answer', chips.length > 0, chips.slice(0, 4).map((c) => `${c.label} ${c.count}`).join(', '));
+
+  const found = highlightIds(page.items.map((h) => h.id));
+  check('search hits map onto graph documents', visibleHighlightCount(found, graph.documents) > 0,
+    `${visibleHighlightCount(found, graph.documents)}/${found.length}`);
+
+  const first_doc = graph.documents[0]!;
+  const note = toNoteView(await client.memoryNote(noteIdOf(first_doc.id)));
+  check('a tapped node opens its note', note.title.length > 0 && note.body.length > 0, `${first_doc.id}: ${note.title.slice(0, 50)}`);
+
+  const gone = await client.memoryNote('no-such-note-zzz').then(
+    () => null,
+    (err: { status?: number; code?: string }) => `${err.status} ${err.code}`,
+  );
+  check('an unknown note is a 404 MEMORY_NOTE_NOT_FOUND', gone === '404 MEMORY_NOTE_NOT_FOUND', String(gone));
+
+  const filtered = await client.memoryGraph({ ...graphRequest(false), project: chips[0]!.key === 'user' ? undefined : chips[0]!.key });
+  check('the project query narrows the graph', parseGraphResponse(filtered).documents.length <= graph.documents.length);
 
   if (failed) {
     console.error(`\n${failed} check(s) failed`);

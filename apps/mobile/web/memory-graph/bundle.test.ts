@@ -91,6 +91,9 @@ describe('memory-graph.html bundle', () => {
       const out = join(dir, 'memory-graph.html');
       execFileSync(process.execPath, [join(HERE, 'build.mjs')], { env: { ...process.env, GRAPH_OUT: out }, stdio: 'pipe' });
       assert.ok(readFileSync(out, 'utf8') === html, 'assets/memory-graph.html is stale — run `npm run build:graph`');
+      // The app loads the page from a generated string module (see build.mjs) — it must be the same bytes.
+      const ts = readFileSync(join(HERE, '..', '..', 'src', 'memory', 'graphHtml.ts'), 'utf8');
+      assert.ok(ts === readFileSync(`${out}.ts`, 'utf8'), 'src/memory/graphHtml.ts is stale — run `npm run build:graph`');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

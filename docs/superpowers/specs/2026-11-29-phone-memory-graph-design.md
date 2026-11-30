@@ -134,3 +134,12 @@
 ## Поправка 2026-11-29 (после MEMGRAPH-1, `4fa97c8`)
 - Текущий пакет ест `DocumentWithMemories{documentType, memories[]}` (`api-types.ts`), а не `type/memoryEntries` из старой доки — сервер сделан правильно, спека выровнена.
 - Замер на реальном vault: холодно 1,24 с; `archived=0` → 2 070 документов, 11 900 memories, рёбра derives 11 900 / extends 16 754 / updates 64, 7,3 МБ, без обрезки; `archived=1` → обрезка по 8 МБ.
+
+### Поправки по факту экрана (MEMGRAPH-3)
+- `react-native-webview` 13.16.1 (`npx expo install`) — новая нативная зависимость: нужна пересборка APK, `app.json` не менялся. Конфиг-плагина у пакета нет.
+- Страница грузится не `.html`-ассетом, а строкой: `build:graph` пишет ещё и `apps/mobile/src/memory/graphHtml.ts` (`GRAPH_HTML`), `<WebView source={{html}}>`. Причина: без expo-updates .html-ассет в release-APK существует только как Android-ресурс, и `expo-asset` не отдаёт его локальным путём; JS-строка едет в бандле всегда. `bundle.test.ts` проверяет, что `.ts` — те же байты, что свежая сборка.
+- `MemoryGraphView` сам качает `GET /v1/memory/graph?archived=0` (таймаут 60 с, отмена по `AbortSignal`), тумблер «Показать забытое» → `archived=1`, при `truncated` — плашка «Показаны не все заметки». Токен в WebView не передаётся (тест-охранник читает исходник).
+- Чипы проектов — по `metadata.project || spaceContainerTag` (то же правило, что у страницы; тест сверяет с `visibleDocuments`), `user` → «Обо мне», `unsorted` → «Без проекта». Подсветка: id хитов `/v1/memory/search` → `note:<id>` → `graph.highlight`.
+- Тап «Открыть» в поповере пакета → `MemoryNoteSheet` (`GET /v1/memory/note`, 404 `MEMORY_NOTE_NOT_FOUND` → «заметки больше нет»).
+- WebView: `originWhitelist=['about:blank']`, навигация наружу запрещена (`allowNavigation`), `allowFileAccess*=false`, `domStorage` и кэш выключены, потеря render-процесса Android → перемонтирование.
+- Не проверено на телефоне: передача ~7 МБ JSON через `postMessage` и пинч/пан/тап на Android WebView — для этого нужна сборка APK (владелец/релиз).

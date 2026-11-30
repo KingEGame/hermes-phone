@@ -12,6 +12,8 @@ import type {
   Health,
   GitDiff,
   GitStatus,
+  MemoryGraphResponse,
+  MemoryNote,
   MemoryResponse,
   ModelCatalog,
   Project,
@@ -59,6 +61,8 @@ export function isBridgeError(err: unknown): err is BridgeError {
 
 /** Git answers only after the PC has run a few commands (10 s each) — its own budget is larger. */
 const GIT_TIMEOUT_MS = 30_000;
+/** The graph is built off a whole vault on the PC and is megabytes of JSON — more patience than a list. */
+const MEMORY_GRAPH_TIMEOUT_MS = 60_000;
 
 export interface BridgeClientOptions {
   baseUrl: string;
@@ -240,6 +244,36 @@ export class BridgeClient {
     if (opts.limit) qs.set('limit', String(opts.limit));
     if (opts.project) qs.set('project', opts.project);
     return this.request('GET', `/v1/memory/search?${qs.toString()}`);
+  }
+
+  /**
+   * The whole memory vault as one graph (`GET /v1/memory/graph`). Big on purpose (a live vault is ~7 MB
+   * with the archive left out), so the deadline is generous and the caller can cancel it. `archived: 0`
+   * leaves the forgotten notes out — the app's default; `1` brings them back and may come back `truncated`.
+   */
+  memoryGraph(
+    opts: { archived?: 0 | 1; project?: string; minShared?: number; limitDocs?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<MemoryGraphResponse> {
+    const qs = new URLSearchParams();
+    if (opts.archived !== undefined) qs.set('archived', String(opts.archived));
+    if (opts.project) qs.set('project', opts.project);
+    if (opts.minShared) qs.set('minShared', String(opts.minShared));
+    if (opts.limitDocs) qs.set('limitDocs', String(opts.limitDocs));
+    const q = qs.toString();
+    return this.request(
+      'GET',
+      `/v1/memory/graph${q ? `?${q}` : ''}`,
+      undefined,
+      true,
+      Math.max(this.timeoutMs, MEMORY_GRAPH_TIMEOUT_MS),
+      signal,
+    );
+  }
+
+  /** One vault note for the sheet a graph tap opens (`GET /v1/memory/note`); 404 `MEMORY_NOTE_NOT_FOUND` for an unknown id. */
+  memoryNote(id: string, signal?: AbortSignal): Promise<MemoryNote> {
+    return this.request('GET', `/v1/memory/note?id=${encodeURIComponent(id)}`, undefined, true, this.timeoutMs, signal);
   }
 
   /** Disconnect this phone on the PC side too (token stops working). */
