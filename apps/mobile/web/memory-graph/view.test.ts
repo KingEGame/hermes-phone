@@ -10,8 +10,14 @@ import {
   docLabelAlpha,
   ellipsize,
   factLabelAlpha,
+  factScreenRadius,
+  factsVisible,
+  planCaptions,
   projectTitle,
+  type CaptionBox,
+  type CaptionCandidate,
 } from './view';
+import { FACT_PITCH, FACT_SIZE, memoryOffsets } from './layout';
 
 describe('TapTracker: double tap on a touch screen', () => {
   it('two quick, still taps near each other are a double tap', () => {
@@ -160,5 +166,128 @@ describe('LabelPlacer', () => {
     const p = new LabelPlacer(96, 3);
     for (let i = 0; i < 3; i++) assert.ok(p.place(i * 100, 0, 50, 10));
     assert.ok(!p.place(500, 0, 50, 10));
+  });
+});
+
+const overlap = (a: CaptionBox, b: CaptionBox) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+function lcg(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 2 ** 32;
+  };
+}
+
+describe('planCaptions: no caption over another one', () => {
+  const cand = (id: string, tier: number, priority: number, ...spots: CaptionBox[]): CaptionCandidate<string> => ({ id, tier, priority, spots, payload: id });
+
+  it('the more important caption wins a contested spot, whatever order they were collected in', () => {
+    const box = { x: 10, y: 10, w: 60, h: 14 };
+    const items = [cand('fact', 3, 0, box), cand('note', 2, 5, { ...box, x: 20 }), cand('island', 1, 0, { ...box, x: 15 }), cand('picked', 0, 0, { ...box, x: 18 })];
+    for (const order of [items, [...items].reverse()]) {
+      const out = planCaptions(order);
+      assert.deepEqual(out.map((p) => p.item.id), ['picked']);
+    }
+  });
+
+  it('inside a tier priority decides, then the id (deterministic)', () => {
+    const box = { x: 0, y: 0, w: 40, h: 12 };
+    assert.deepEqual(planCaptions([cand('a', 2, 1, box), cand('b', 2, 9, box)]).map((p) => p.item.id), ['b']);
+    assert.deepEqual(planCaptions([cand('b', 2, 1, box), cand('a', 2, 1, box)]).map((p) => p.item.id), ['a']);
+  });
+
+  it('tries the alternative spots in order and drops a caption that has none left', () => {
+    const over = { x: 100, y: 100, w: 80, h: 30 };
+    const below = { x: 100, y: 135, w: 80, h: 30 };
+    const out = planCaptions([cand('big', 1, 5, over), cand('small', 1, 1, over, below), cand('third', 1, 0, over, below)]);
+    assert.deepEqual(out.map((p) => [p.item.id, p.spot]), [['big', over], ['small', below]]);
+  });
+
+  it('never draws under a button or the open card', () => {
+    const reserved = [{ x: 0, y: 0, w: 200, h: 54 }];
+    const out = planCaptions([cand('under', 0, 9, { x: 20, y: 20, w: 50, h: 12 }), cand('free', 3, 0, { x: 20, y: 80, w: 50, h: 12 })], reserved);
+    assert.deepEqual(out.map((p) => p.item.id), ['free']);
+  });
+
+  it('a thousand random captions of every kind: whatever is drawn is pairwise disjoint and clear of the reserved boxes', () => {
+    const rand = lcg(9);
+    const reserved = [{ x: 0, y: 0, w: 220, h: 52 }, { x: 150, y: 780, w: 250, h: 80 }];
+    const items: Array<CaptionCandidate<number>> = [];
+    for (let i = 0; i < 1000; i++) {
+      const w = 30 + rand() * 90;
+      const h = 10 + rand() * 6;
+      const x = rand() * (412 - w);
+      const y = rand() * (860 - h);
+      const spots = [{ x, y, w, h }];
+      if (i % 3 === 0) spots.push({ x, y: y + h + 3, w, h }, { x, y: y - h - 3, w, h });
+      items.push({ id: `c${i}`, tier: Math.floor(rand() * 5), priority: rand(), spots, payload: i });
+    }
+    const out = planCaptions(items, reserved, 5000);
+    assert.ok(out.length > 100 && out.length < 1000, `${out.length} drawn`);
+    for (let i = 0; i < out.length; i++) {
+      for (const r of reserved) assert.ok(!overlap(out[i]!.spot, r), `${out[i]!.item.id} is under a reserved box`);
+      for (let j = i + 1; j < out.length; j++) assert.ok(!overlap(out[i]!.spot, out[j]!.spot), `${out[i]!.item.id} / ${out[j]!.item.id}`);
+    }
+    // Greedy by importance: nothing that was dropped could have been drawn in a spot that is still free.
+    const kept = new Set(out.map((p) => p.item.id));
+    for (const it of items) {
+      if (kept.has(it.id)) continue;
+      const blockedBy = it.spots.every((s) => out.some((p) => overlap(p.spot, s)) || reserved.some((r) => overlap(r, s)));
+      assert.ok(blockedBy, `${it.id} was dropped although a spot was free`);
+    }
+  });
+
+  it('the limit bounds how many are drawn, most important first', () => {
+    const items = Array.from({ length: 50 }, (_, i) => cand(`c${i}`, i < 5 ? 0 : 3, 0, { x: i * 100, y: 0, w: 50, h: 10 }));
+    const out = planCaptions(items, [], 10);
+    assert.equal(out.length, 10);
+    for (let i = 0; i < 5; i++) assert.equal(out[i]!.item.tier, 0);
+  });
+});
+
+describe('fact level of detail: a fact dot is only there when it has room', () => {
+  it('the package floors a dot at 2 px radius and switches to hexagons at 8 px', () => {
+    assert.equal(factScreenRadius(0.01), 2);
+    assert.equal(factScreenRadius(0.1), 2);
+    assert.ok(Math.abs(factScreenRadius(0.2) - 0.2 * 36 * 0.45) < 1e-9);
+    assert.equal(factScreenRadius(1), 18);
+  });
+
+  it('facts are hidden far out (the whole-memory view) and there from a clearly readable zoom on', () => {
+    assert.ok(!factsVisible(0.03, FACT_PITCH));
+    assert.ok(!factsVisible(0.1, FACT_PITCH), '10 %: the zoom where the owner saw dots running into each other');
+    assert.ok(factsVisible(0.2, FACT_PITCH));
+    assert.ok(factsVisible(1, FACT_PITCH));
+  });
+
+  it('whenever facts are drawn, two neighbours of one note are apart by more than their drawn size, at every zoom', () => {
+    for (let z = 0.02; z <= 5; z *= 1.02) {
+      if (!factsVisible(z, FACT_PITCH)) continue;
+      assert.ok(FACT_PITCH * z >= 2 * factScreenRadius(z) + 1 - 1e-9, `zoom ${z.toFixed(3)}`);
+    }
+  });
+
+  it('is monotonic: once facts are shown, zooming in never hides them again', () => {
+    let seen = false;
+    for (let z = 0.02; z <= 5; z *= 1.01) {
+      const on = factsVisible(z, FACT_PITCH);
+      if (seen) assert.ok(on, `hidden again at ${z.toFixed(3)}`);
+      seen = seen || on;
+    }
+    assert.ok(seen);
+  });
+});
+
+describe('FACT_PITCH is the real nearest-neighbour distance of the ring layout', () => {
+  it('no two facts of any note (up to 150 facts) are closer, and the glow rings of neighbours (1.15x) stay apart', () => {
+    for (const n of [2, 8, 9, 23, 45, 74, 109, 150]) {
+      const o = memoryOffsets(n);
+      let nearest = Infinity;
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) nearest = Math.min(nearest, Math.hypot(o[i]!.x - o[j]!.x, o[i]!.y - o[j]!.y));
+      assert.ok(nearest >= FACT_PITCH - 1e-9, `${n} facts: ${nearest} < ${FACT_PITCH}`);
+    }
+    const glow = FACT_SIZE * 1.15 + 2; // dashed selection ring of the package (1.15x the hexagon), plus its 2 px stroke
+    assert.ok(FACT_PITCH > glow, `pitch ${FACT_PITCH.toFixed(1)} vs glow ${glow.toFixed(1)}`);
   });
 });

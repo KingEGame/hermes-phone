@@ -21,10 +21,11 @@ export const FACT_SIZE = 36;
 
 const RING0 = 56; // first ring of facts around a note: clear of the 50-unit card, room for the link line
 const RING_GAP = 46; // 36-unit hexagon + 10 of air
-const SLOT = 42; // arc length one fact needs on a ring
+const SLOT = 44; // arc length one fact needs on a ring: 36 of hexagon + room for the 1.15x selection glow ring of both neighbours
 const HEX_R = FACT_SIZE / 2;
 const CELL_PAD = 6;
-const EMPTY_CELL_R = 34;
+/** A note without facts is still a 50-unit card with a frame; kept big enough (centres >= 176 apart) that the 3 px dots of the whole-memory view (zoom ~0.02) never touch. */
+const EMPTY_CELL_R = 76;
 /** Air between the cells of one project / between whole projects (so islands read when zoomed out). */
 const CELL_GAP = 24;
 const CLUSTER_GAP = 170;
@@ -100,6 +101,19 @@ export function cellRadius(memories: number): number {
   if (memories <= 0) return EMPTY_CELL_R;
   return RING0 + (ringsFor(memories) - 1) * RING_GAP + HEX_R + CELL_PAD;
 }
+
+/**
+ * Nearest two facts of one note ever get to each other (centre to centre): the chord of a full ring or the step
+ * between rings, whichever is smaller. The page needs it to know from which zoom on a fact dot has room.
+ */
+export const FACT_PITCH: number = (() => {
+  let pitch = RING_GAP;
+  for (let ring = 0; ring < 12; ring++) {
+    const n = ringSlots(ring);
+    pitch = Math.min(pitch, 2 * (RING0 + ring * RING_GAP) * Math.sin(Math.PI / n));
+  }
+  return pitch;
+})();
 
 /**
  * Greedy circle packing along a Fermat spiral: the first circle goes to the origin, every next one to the first
@@ -285,6 +299,104 @@ export function relaxCells(
     if (!moved) break;
   }
   for (let i = 0; i < n; i++) pos[i] = { x: xs[i]!, y: ys[i]! };
+  // Sweeps are bounded and a dense island (hundreds of notes pulled towards their neighbours) can still be left
+  // with overlaps - measured on the live vault: 655 overlapping pairs, up to 185 units deep. Relaxation is a
+  // heuristic for «nice»; this is the guarantee.
+  legalizeCells(pos, radii, gap);
+}
+
+/**
+ * Makes a set of circles disjoint (centre distance >= r_i + r_j + gap) by moving as few as possible: cells go
+ * in order, one that clears everything already placed stays where relaxation left it, one that does not walks
+ * outwards along a spiral from its own position to the first free spot. Deterministic, always terminates (the
+ * spiral eventually leaves the cluster), roughly O(n) with the spatial hash.
+ */
+export function legalizeCells(pos: Point[], radii: readonly number[], gap: number): void {
+  const n = pos.length;
+  if (n < 2) return;
+  let maxR = 0;
+  for (const r of radii) maxR = Math.max(maxR, r);
+  const cell = 2 * maxR + gap;
+  const grid = new Map<number, number[]>();
+  const key = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
+  const fits = (i: number, x: number, y: number): boolean => {
+    const cx = Math.floor(x / cell);
+    const cy = Math.floor(y / cell);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const bucket = grid.get(key(cx + dx, cy + dy));
+        if (!bucket) continue;
+        for (const j of bucket) {
+          const need = radii[i]! + radii[j]! + gap;
+          const ex = x - pos[j]!.x;
+          const ey = y - pos[j]!.y;
+          if (ex * ex + ey * ey < need * need) return false;
+        }
+      }
+    }
+    return true;
+  };
+  const add = (i: number) => {
+    const k = key(Math.floor(pos[i]!.x / cell), Math.floor(pos[i]!.y / cell));
+    const bucket = grid.get(k);
+    if (bucket) bucket.push(i);
+    else grid.set(k, [i]);
+  };
+  const moved: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (fits(i, pos[i]!.x, pos[i]!.y)) add(i);
+    else moved.push(i);
+  }
+  // Big cells first: they have the fewest places they fit into.
+  moved.sort((a, b) => radii[b]! - radii[a]! || a - b);
+  for (const i of moved) {
+    const { x: x0, y: y0 } = pos[i]!;
+    const pitch = Math.max(8, radii[i]! * 0.5);
+    for (let t = 1; ; t++) {
+      const r = pitch * Math.sqrt(t);
+      const a = t * GOLDEN;
+      const x = x0 + Math.cos(a) * r;
+      const y = y0 + Math.sin(a) * r;
+      if (!fits(i, x, y)) continue;
+      pos[i] = { x, y };
+      add(i);
+      break;
+    }
+  }
+}
+
+/**
+ * Smallest `distance - r1 - r2` over all pairs of circles (spatial hash: only neighbours closer than `reach` are
+ * looked at, so `reach` must be at least the largest r1 + r2 + gap the caller cares about). Used by the tests and
+ * by the page's own `audit()` to check what is really on the canvas.
+ */
+export function tightestGap(
+  nodes: ReadonlyArray<{ id: string; x: number; y: number; r: number }>,
+  reach = 64,
+): { gap: number; a: string; b: string } {
+  const grid = new Map<string, number[]>();
+  nodes.forEach((n, i) => {
+    const k = `${Math.floor(n.x / reach)},${Math.floor(n.y / reach)}`;
+    const bucket = grid.get(k);
+    if (bucket) bucket.push(i);
+    else grid.set(k, [i]);
+  });
+  let best = { gap: Infinity, a: '', b: '' };
+  nodes.forEach((n, i) => {
+    const cx = Math.floor(n.x / reach);
+    const cy = Math.floor(n.y / reach);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (const j of grid.get(`${cx + dx},${cy + dy}`) ?? []) {
+          if (j <= i) continue;
+          const m = nodes[j]!;
+          const gap = Math.hypot(n.x - m.x, n.y - m.y) - n.r - m.r;
+          if (gap < best.gap) best = { gap, a: n.id, b: m.id };
+        }
+      }
+    }
+  });
+  return best;
 }
 
 /** Passes of `relaxCells` per island; the pull fades over them. */

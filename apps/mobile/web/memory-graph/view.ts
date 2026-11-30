@@ -126,6 +126,57 @@ export function factLabelAlpha(zoom: number): number {
   return clamp01((zoom - LABEL_ZOOM.factStart) / (LABEL_ZOOM.factFull - LABEL_ZOOM.factStart));
 }
 
+const smooth = (t: number) => {
+  const c = clamp01(t);
+  return c * c * (3 - 2 * c);
+};
+
+// ── fact level of detail ───────────────────────────────────────────────────
+
+/**
+ * The package draws a fact narrower than 8 screen px as a dot of AT LEAST 2 px radius (plus a faint halo), however
+ * small the fact really is - so far out, the dots of one note, 4 px wide at a 4 px pitch, melt into one smear and
+ * run into the next note's. A dot only has room once the pitch between two facts covers its diameter (+1 px air).
+ */
+export function factScreenRadius(zoom: number, factSize = 36): number {
+  const size = factSize * zoom;
+  return size < 8 ? Math.max(2, size * 0.45) : size / 2;
+}
+
+/** Are facts drawn at this zoom? `pitch` = nearest two facts of one note (world units, `FACT_PITCH`). */
+export function factsVisible(zoom: number, pitch: number): boolean {
+  return pitch * zoom >= 2 * factScreenRadius(zoom) + 1;
+}
+
+// ── bridges between islands ────────────────────────────────────────────────
+
+/**
+ * Cross-project links come in two forms that trade places by zoom: one aggregated arc per pair of islands while
+ * the islands are small on the screen, and the individual fact-to-fact lines once facts have room.
+ */
+export const BRIDGE_ZOOM = { detailStart: 0.22, detailFull: 0.45 } as const;
+
+export function bridgeDetailAlpha(zoom: number): number {
+  return smooth((zoom - BRIDGE_ZOOM.detailStart) / (BRIDGE_ZOOM.detailFull - BRIDGE_ZOOM.detailStart));
+}
+
+/** Complement of `bridgeDetailAlpha`: the two views always add up to one, so there is no zoom without a link. */
+export function bridgeArcAlpha(zoom: number): number {
+  return 1 - bridgeDetailAlpha(zoom);
+}
+
+/** Arc thickness in screen px, by how many links the pair of islands shares (sqrt: 1 link and 400 stay comparable). */
+export function bridgeWidth(links: number, maxLinks: number): number {
+  const t = maxLinks > 0 ? Math.sqrt(Math.min(1, links / maxLinks)) : 0;
+  return 1.4 + 4.6 * t;
+}
+
+/** Arc brightness, same scale. Never below 0.2: a pair that shares a single fact is still there, just faint. */
+export function bridgeBrightness(links: number, maxLinks: number): number {
+  const t = maxLinks > 0 ? Math.sqrt(Math.min(1, links / maxLinks)) : 0;
+  return 0.22 + 0.6 * t;
+}
+
 export function ellipsize(text: string, max: number): string {
   const flat = text.replace(/\s+/g, ' ').trim();
   return flat.length <= max ? flat : `${flat.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
@@ -184,4 +235,52 @@ export class LabelPlacer {
     this.count++;
     return true;
   }
+}
+
+// ── caption planning ───────────────────────────────────────────────────────
+
+export interface CaptionBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface CaptionCandidate<T> {
+  /** 0 is the most important kind of caption (picked node), then islands, bridges, note titles, fact names. */
+  tier: number;
+  /** Inside a tier: higher wins a contested spot. */
+  priority: number;
+  /** Final tie-break, so the picture does not depend on the order the candidates were collected in. */
+  id: string;
+  /** Places the caption may take, best first (e.g. over the island, just below it, just above it). */
+  spots: CaptionBox[];
+  payload: T;
+}
+
+/**
+ * Decides which captions are drawn. Every candidate is tried most important first and takes its first free
+ * spot; one that finds none is DROPPED - a caption is never drawn over another one, a button or the open card
+ * (`reserved`). Deterministic, and `limit` bounds the work and the clutter of one frame.
+ */
+export function planCaptions<T>(
+  items: readonly CaptionCandidate<T>[],
+  reserved: readonly CaptionBox[] = [],
+  limit = 400,
+): Array<{ item: CaptionCandidate<T>; spot: CaptionBox }> {
+  const placer = new LabelPlacer(96, limit + reserved.length);
+  for (const r of reserved) placer.place(r.x, r.y, r.w, r.h);
+  const order = [...items].sort(
+    (a, b) => a.tier - b.tier || b.priority - a.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  const out: Array<{ item: CaptionCandidate<T>; spot: CaptionBox }> = [];
+  for (const item of order) {
+    for (const spot of item.spots) {
+      if (placer.place(spot.x, spot.y, spot.w, spot.h)) {
+        out.push({ item, spot });
+        break;
+      }
+    }
+  }
+  return out;
 }

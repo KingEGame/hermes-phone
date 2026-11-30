@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  DOC_SIZE,
+  FACT_SIZE,
   cellRadius,
   layoutGraph,
+  legalizeCells,
   memoryOffsets,
   packCircles,
   relaxCells,
+  tightestGap,
   type LayoutDoc,
   type Point,
 } from './layout';
@@ -195,6 +199,138 @@ describe('layoutGraph', () => {
     const ms = performance.now() - t0;
     assert.equal(layout.docs.size, 2200);
     assert.ok(ms < 1500, `layout took ${ms.toFixed(0)} ms`);
+  });
+});
+
+/** Every drawn node of a layout: the note card (50 wide) and each fact hexagon (36 wide), as circles. */
+function allNodes(layout: ReturnType<typeof layoutGraph>, input: readonly LayoutDoc[]): Array<{ id: string; x: number; y: number; r: number }> {
+  const out: Array<{ id: string; x: number; y: number; r: number }> = [];
+  for (const d of input) {
+    const at = layout.docs.get(d.id)!;
+    out.push({ id: d.id, x: at.x, y: at.y, r: DOC_SIZE / 2 });
+    memoryOffsets(d.memories).forEach((o, i) => out.push({ id: `${d.id}#${i}`, x: at.x + o.x, y: at.y + o.y, r: FACT_SIZE / 2 }));
+  }
+  return out;
+}
+
+describe('nothing overlaps at any zoom', () => {
+  // About the live vault: ~2 300 notes, ~13 700 facts, most notes small, a few huge (up to 150 facts), one huge
+  // island and many small ones, heavy cross-links inside islands (the pull that used to overlap cells).
+  const realSize = (): LayoutDoc[] => {
+    const rand = lcg(11);
+    const projects = Array.from({ length: 48 }, (_, i) => `p${i}`);
+    const input: LayoutDoc[] = [];
+    for (let i = 0; i < 2300; i++) {
+      const group = projects[Math.floor(rand() ** 2.2 * projects.length)]!;
+      const links: string[] = [];
+      for (let k = 0; k < 4; k++) if (i > 0) links.push(`n${Math.floor(rand() * i)}`);
+      const memories = i % 80 === 0 ? 100 + Math.floor(rand() * 51) : Math.floor(rand() * 10);
+      input.push({ id: `n${i}`, group, time: i, memories, links });
+    }
+    return input;
+  };
+
+  it('the fixture is the size of the real memory', () => {
+    const input = realSize();
+    const facts = input.reduce((s, d) => s + d.memories, 0);
+    assert.equal(input.length, 2300);
+    assert.ok(facts > 13000 && facts < 14500, `${facts} facts`);
+    assert.ok(Math.max(...input.map((d) => d.memories)) >= 140);
+  });
+
+  it('any two nodes (note cards and fact hexagons, all notes, big ones too) are at least their radii + a gap apart', () => {
+    const input = realSize();
+    const layout = layoutGraph(input, 1.6);
+    const nodes = allNodes(layout, input);
+    assert.ok(nodes.length > 15000);
+    const worst = tightestGap(nodes);
+    assert.ok(worst.gap >= 4, `${worst.a} / ${worst.b} are only ${worst.gap.toFixed(2)} apart`);
+  });
+
+  it('cells (a note + its ring of facts) of different notes keep the whole cell gap, in a dense linked island too', () => {
+    const input = realSize();
+    const layout = layoutGraph(input, 1.6);
+    const cells = input.map((d) => ({ id: d.id, ...layout.docs.get(d.id)!, r: cellRadius(d.memories) }));
+    const worst = tightestGap(cells, 2 * 320 + 24);
+    assert.ok(worst.gap >= 24 - 1e-6, `${worst.a} / ${worst.b} cells are ${worst.gap.toFixed(2)} apart`);
+  });
+
+  it('islands (projects) keep apart from each other and every cell stays inside its island', () => {
+    const input = realSize();
+    const layout = layoutGraph(input, 1.6);
+    const worst = tightestGap(layout.clusters.map((c) => ({ id: c.key, x: c.x, y: c.y, r: c.r })), 6000);
+    assert.ok(worst.gap >= 170 - 1e-6, `${worst.a} / ${worst.b}: ${worst.gap.toFixed(1)}`);
+    const group = new Map(input.map((d) => [d.id, d]));
+    for (const [id, p] of layout.docs) {
+      const d = group.get(id)!;
+      const c = layout.clusters.find((x) => x.key === d.group)!;
+      assert.ok(dist(p, c) + cellRadius(d.memories) <= c.r + 1e-6, `${id} sticks out of its island`);
+    }
+  });
+
+  it('at the whole-memory zoom the 3 px dots of the notes do not touch (even the notes without facts)', () => {
+    const input = realSize();
+    const layout = layoutGraph(input, 1.6);
+    const { minX, maxX, minY, maxY } = layout.bounds;
+    const fit = Math.min(412 / (maxX - minX), 860 / (maxY - minY));
+    const centres = input.map((d) => ({ id: d.id, ...layout.docs.get(d.id)!, r: 0 }));
+    const nearest = tightestGap(centres, 160);
+    const air = nearest.gap * fit - 3; // screen px between two 3 px note squares
+    assert.ok(air >= 0.5, `${nearest.a} / ${nearest.b}: ${air.toFixed(2)} px between the squares at zoom ${fit.toFixed(4)}`);
+  });
+
+  it('the note frame, glow and the fact glow all fit inside the cell: decorations of two cells never meet', () => {
+    // package: card 50 + 2.5 px selected frame, selection glow ring 1.15x (+2 px stroke); hexagon 36, ring 1.15x
+    const cardReach = (DOC_SIZE * 1.15) / 2 + 1.25;
+    const hexReach = (FACT_SIZE * 1.15) / 2 + 1;
+    for (const n of [0, 1, 8, 40, 150]) {
+      const cell = cellRadius(n);
+      assert.ok(cardReach < cell, `${n} facts: the card glow leaves the cell`);
+      for (const o of memoryOffsets(n)) {
+        assert.ok(Math.hypot(o.x, o.y) - hexReach > cardReach, `${n} facts: a fact's glow reaches the card's`);
+        assert.ok(Math.hypot(o.x, o.y) + hexReach <= cell, `${n} facts: a fact's glow leaves the cell`);
+      }
+    }
+  });
+
+  it('is still quick and deterministic after the overlap guarantee', () => {
+    const input = realSize();
+    const t0 = performance.now();
+    const a = layoutGraph(input, 1.6);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 2500, `layout took ${ms.toFixed(0)} ms`);
+    assert.deepEqual([...a.docs], [...layoutGraph(input, 1.6).docs]);
+  });
+});
+
+describe('legalizeCells', () => {
+  it('separates circles that overlap, leaves the ones that already fit exactly where they are', () => {
+    const radii = [50, 50, 50, 30, 30];
+    const pos: Point[] = [{ x: 0, y: 0 }, { x: 30, y: 0 }, { x: 400, y: 400 }, { x: 5, y: 5 }, { x: -400, y: 0 }];
+    const before = pos.map((p) => ({ ...p }));
+    legalizeCells(pos, radii, 10);
+    for (let i = 0; i < 5; i++) for (let j = i + 1; j < 5; j++) assert.ok(dist(pos[i]!, pos[j]!) >= radii[i]! + radii[j]! + 10 - 1e-9, `${i}/${j}`);
+    assert.deepEqual(pos[0], before[0], 'the first cell never moves');
+    assert.deepEqual(pos[2], before[2]);
+    assert.deepEqual(pos[4], before[4]);
+  });
+
+  it('piles of cells on one point still come out disjoint and deterministic', () => {
+    const radii = Array.from({ length: 80 }, (_, i) => 30 + (i % 5) * 20);
+    const make = () => radii.map(() => ({ x: 0, y: 0 }));
+    const a = make();
+    legalizeCells(a, radii, 12);
+    for (let i = 0; i < a.length; i++) for (let j = i + 1; j < a.length; j++) assert.ok(dist(a[i]!, a[j]!) >= radii[i]! + radii[j]! + 12 - 1e-9);
+    const b = make();
+    legalizeCells(b, radii, 12);
+    assert.deepEqual(a, b);
+  });
+
+  it('does nothing for zero or one cell', () => {
+    const one: Point[] = [{ x: 3, y: 4 }];
+    legalizeCells(one, [10], 5);
+    assert.deepEqual(one, [{ x: 3, y: 4 }]);
+    legalizeCells([], [], 5);
   });
 });
 
