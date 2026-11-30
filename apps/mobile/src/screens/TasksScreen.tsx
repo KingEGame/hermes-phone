@@ -5,7 +5,9 @@
  * columns about 85 % of the screen wide that snap as you swipe, empty ones folded into rails,
  * «В работе» split into lanes by profile, cards with the desktop's footer, and a travelling arc
  * around every card an agent is working on (its clock ticks against the PC's clock). Tapping a card
- * opens its detail; nothing on this screen writes. Boards are switched with the chips on top; the
+ * opens its detail; the only write on this screen is «new card» (the floating «+», or the «+» of the
+ * Триаж / К запуску column), which goes through the PC's `hermes kanban create`. Boards are switched
+ * with the chips on top; the
  * PC's active board is what opens first. What is decided where: `kanban/board.ts` (columns, rails,
  * lanes, footer), `kanban/arc.ts` (arc state, run clock, ring geometry).
  *
@@ -23,12 +25,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
+import { Plus } from 'lucide-react-native';
 import { useBridge } from '../bridge/BridgeProvider';
 import { describeError } from '../bridge/errors';
 import { isBridgeError } from '../bridge/client';
 import type { KanbanBoard, KanbanPage, KanbanTask } from '../bridge/types';
 import { BoardHeader } from '../components/kanban/BoardHeader';
 import { Column } from '../components/kanban/Column';
+import { NewCardSheet } from '../components/kanban/NewCardSheet';
 import { clockSkew, pcNowSeconds } from '../kanban/arc';
 import {
   COLUMN_GAP,
@@ -145,6 +149,16 @@ export function TasksScreen({ navigation }: ScreenProps<'Tasks'>) {
 
   const open = (task: KanbanTask) => {
     navigation.navigate('TaskDetail', { board: page?.board ?? picked ?? '', taskId: task.id, title: task.title });
+  };
+
+  /** The «new card» sheet: `column` = where the «+» was tapped (null = the floating «+»). */
+  const [creating, setCreating] = useState<{ column: string | null } | null>(null);
+  const createdOn = page?.board ?? picked ?? '';
+  const onCreated = (taskId: string | null) => {
+    setCreating(null);
+    // The new card shows on the board at once, and opens when the PC said which one it made.
+    void load(picked, true);
+    if (taskId) navigation.navigate('TaskDetail', { board: createdOn, taskId, title: undefined });
   };
 
   const allBoards = page?.boards ?? [];
@@ -272,9 +286,34 @@ export function TasksScreen({ navigation }: ScreenProps<'Tasks'>) {
               refreshing={refreshing}
               onRefresh={refresh}
               onOpen={open}
+              onCreate={(col) => setCreating({ column: col })}
             />
           ))}
         </ScrollView>
+      ) : null}
+
+      {hasBoard && createdOn ? (
+        <>
+          <Pressable
+            onPress={() => setCreating({ column: null })}
+            accessibilityRole="button"
+            accessibilityLabel={ru.newTask}
+            style={styles.fab}
+            testID="kanban-fab"
+          >
+            <Plus size={24} color={colors.accentText} />
+          </Pressable>
+          <NewCardSheet
+            visible={creating !== null}
+            client={bridge.client}
+            board={createdOn}
+            column={creating?.column ?? null}
+            tasks={page?.items ?? []}
+            pcName={bridge.pairing.pcName}
+            onClose={() => setCreating(null)}
+            onCreated={onCreated}
+          />
+        </>
       ) : null}
     </SafeAreaView>
   );
@@ -299,4 +338,20 @@ const makeStyles = (colors: Palette) => StyleSheet.create({
   emptyTitle: { fontSize: type.body, color: colors.text, fontWeight: weight.semibold, textAlign: 'center' },
   emptyHint: { fontSize: type.meta, color: colors.muted, textAlign: 'center', lineHeight: 18 },
   columns: { padding: spacing.md, gap: COLUMN_GAP },
+  fab: {
+    position: 'absolute',
+    right: spacing.md,
+    bottom: spacing.lg,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+  },
 });

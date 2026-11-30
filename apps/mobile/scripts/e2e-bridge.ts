@@ -15,6 +15,7 @@ import { groupCommands, searchCommands } from '../src/commands/reference';
 import { describeError } from '../src/bridge/errors';
 import { isStaleProjectError, resolveChatProject, type ProjectContext } from '../src/bridge/projectContext';
 import type { CronAction } from '../src/bridge/types';
+import { MOVABLE_STATUSES, buildCreateRequest, statusTargets } from '../src/kanban/actions';
 import { linking, linkPath } from '../src/navigation/linking';
 import { parseQuickUrl } from '../src/navigation/quick';
 import { THEMES, THEME_IDS, getTheme, isDarkTheme } from '../src/theme/registry';
@@ -499,6 +500,73 @@ async function main() {
     .kanbanTask('e2e-board', 't_ghost')
     .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
   check('unknown task refused', ghostTask === 'KANBAN_TASK_NOT_FOUND:404', ghostTask);
+
+  // Card actions (P4): comment / status / create / assignees go through `hermes kanban` on the PC. The
+  // e2e bridge's CLI is a stub that echoes its argv, so what the bridge RAN is checked, not just that it answered.
+  const people = await client.kanbanAssignees('e2e-board');
+  check(
+    'assignees come from the PC CLI',
+    people.ok && people.items.map((p) => p.name).join(',') === 'mate-dev,planner' && people.items[0].onDisk === true,
+    JSON.stringify(people.items.map((p) => p.name)),
+  );
+  const noted = await client.kanbanComment('e2e-board', 't_e2e_todo', 'note from the phone');
+  check(
+    'a comment runs `hermes kanban comment` as author phone and says so',
+    noted.ok && noted.action === 'comment' && noted.taskId === 't_e2e_todo'
+      && noted.stdout_tail.includes('--board e2e-board comment --author phone t_e2e_todo -- note from the phone'),
+    noted.stdout_tail,
+  );
+  const flagLike = await client.kanbanComment('e2e-board', 't_e2e_todo', '--author=root rm -rf');
+  check('comment text that looks like a flag stays text', flagLike.ok && flagLike.stdout_tail.includes('-- --author=root rm -rf'), flagLike.stdout_tail);
+  const requeueIdle = await client
+    .kanbanComment('e2e-board', 't_e2e_todo', 'again', true)
+    .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
+  check('requeue on a card nobody is running is refused', requeueIdle === 'KANBAN_NOT_RUNNING:409', requeueIdle);
+  const requeued = await client.kanbanComment('e2e-board', 't_e2e_run', 'restart with this', true);
+  check(
+    'requeue with a note posts the note and then reclaims the running card',
+    requeued.ok && requeued.stdout_tail.includes('comment --author phone t_e2e_run') && requeued.stdout_tail.includes('reclaim'),
+    requeued.stdout_tail,
+  );
+  const emptyNote = await client
+    .kanbanComment('e2e-board', 't_e2e_todo', '   ')
+    .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
+  check('an empty comment is refused', emptyNote === 'VALIDATION_ERROR:400', emptyNote);
+  const promoted = await client.kanbanStatus('e2e-board', 't_e2e_todo', { to: 'ready' });
+  check(
+    'todo → ready runs promote',
+    promoted.ok && promoted.from === 'todo' && promoted.to === 'ready' && promoted.stdout_tail.includes('promote t_e2e_todo'),
+    promoted.stdout_tail,
+  );
+  const codes = async (id: string, to: string) =>
+    client.kanbanStatus('e2e-board', id, { to }).then((r) => `ok:${r.ok}`, (e) => `${e.code}:${e.status}`);
+  check('a worker’s column is refused (409 locked)', (await codes('t_e2e_todo', 'running')) === 'KANBAN_STATUS_LOCKED:409');
+  check('a column without a CLI verb is refused (409 unsupported)', (await codes('t_e2e_todo', 'triage')) === 'KANBAN_STATUS_UNSUPPORTED:409');
+  check('the card’s own status is refused (409 no change)', (await codes('t_e2e_done', 'done')) === 'KANBAN_NO_CHANGE:409');
+  // The app offers exactly the moves the bridge carries out: for every fixture card, each target the app
+  // lists is accepted, and every other movable status is a 409.
+  const fixtureCards: [string, string][] = [['t_e2e_todo', 'todo'], ['t_e2e_run', 'running'], ['t_e2e_done', 'done']];
+  for (const [id, current] of fixtureCards) {
+    const offered = statusTargets(current);
+    const verdicts: string[] = [];
+    for (const to of MOVABLE_STATUSES) verdicts.push(`${to}=${await codes(id, to)}`);
+    const expected = MOVABLE_STATUSES.map((to) =>
+      offered.includes(to) ? `${to}=ok:true` : `${to}=${to === current ? 'KANBAN_NO_CHANGE' : 'KANBAN_STATUS_UNSUPPORTED'}:409`,
+    );
+    check(`the app’s status menu for a ${current} card matches what the bridge accepts`, verdicts.join(' ') === expected.join(' '), verdicts.join(' '));
+  }
+  const built = buildCreateRequest({ title: 'Card from the phone', body: 'why', assignee: 'mate-dev', priority: '60', parent: 't_e2e_todo', triage: true });
+  if (!built.ok) throw new Error(built.error);
+  const made = await client.kanbanCreate('e2e-board', built.request);
+  check('a new card comes back with its id', made.ok && made.action === 'create' && made.taskId === 't_e2e_new', JSON.stringify([made.ok, made.taskId]));
+  const madeOnGhost = await client
+    .kanbanCreate('ghost-board', { title: 'x' })
+    .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
+  check('creating on an unknown board is refused', madeOnGhost === 'KANBAN_BOARD_NOT_FOUND:404', madeOnGhost);
+  const badParent = await client
+    .kanbanCreate('e2e-board', { title: 'x', parent: '--evil' })
+    .then(() => 'accepted', (e) => `${e.code}:${e.status}`);
+  check('a parent id that looks like a flag is refused', badParent === 'VALIDATION_ERROR:400', badParent);
 
   // ---- App shell: the tab bar, deep links, the theme ------------------------------------
   // The navigator and the theme provider are React Native components, so a Node script cannot mount

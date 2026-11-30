@@ -135,7 +135,7 @@ function TasksStack() {
         name="TaskDetail"
         component={TaskDetailScreen}
         options={({ route }) => ({
-          title: route.params.title ? `${route.params.title.slice(0, 24)}` : 'Task',
+          title: route.params.title ? `${route.params.title.slice(0, 24)}` : 'Карточка',
         })}
       />
     </Stack.Navigator>

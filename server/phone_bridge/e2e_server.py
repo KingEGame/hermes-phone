@@ -38,7 +38,21 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
      "last_status": None},
 ]}), "utf-8")
 _stub = TMP / "hermes-stub"
-_stub.write_text('#!/bin/sh\necho "Job $2 $3: ok"\n', "utf-8")
+# `hermes cron <action> <id>` → "Job <action> <id>: ok". `hermes kanban …` (the phone's card actions) echoes its
+# own argv so a test can prove what the bridge ran; `create --json` answers with a card id and `assignees --json`
+# with two profiles — the same shapes the real CLI prints.
+_stub.write_text(
+    '#!/bin/sh\n'
+    'if [ "$1" = "kanban" ]; then\n'
+    '  case " $* " in\n'
+    '    *" create "*) echo \'{"id": "t_e2e_new", "title": "stub"}\';;\n'
+    '    *" assignees "*) echo \'[{"name": "mate-dev", "on_disk": true, "counts": {"running": 1}},'
+    ' {"name": "planner", "on_disk": true, "counts": {}}]\';;\n'
+    '    *) echo "kanban-stub: $*";;\n'
+    '  esac\n'
+    'else\n'
+    '  echo "Job $2 $3: ok"\n'
+    'fi\n', "utf-8")
 _stub.chmod(0o755)
 os.environ["PHONE_BRIDGE_HERMES_BIN"] = str(_stub)
 

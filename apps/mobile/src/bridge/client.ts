@@ -7,7 +7,11 @@ import type {
   CronAction,
   CronActionResponse,
   CronJobsPage,
+  KanbanActionResponse,
+  KanbanAssigneesResponse,
+  KanbanCreateRequest,
   KanbanLog,
+  KanbanStatusRequest,
   KanbanPage,
   KanbanTaskDetail,
   Health,
@@ -64,6 +68,8 @@ export function isBridgeError(err: unknown): err is BridgeError {
 const GIT_TIMEOUT_MS = 30_000;
 /** The graph is built off a whole vault on the PC and is megabytes of JSON — more patience than a list. */
 const MEMORY_GRAPH_TIMEOUT_MS = 60_000;
+/** A kanban write waits for the PC's `hermes kanban` (30 s cap each; a requeue note runs two). */
+const KANBAN_WRITE_TIMEOUT_MS = 70_000;
 
 export interface BridgeClientOptions {
   baseUrl: string;
@@ -434,6 +440,48 @@ export class BridgeClient {
       'GET',
       `/v1/kanban/${encodeURIComponent(board)}/${encodeURIComponent(taskId)}/log${suffix}`,
     );
+  }
+
+  /**
+   * Leave a note on a card (`hermes kanban comment`, author «phone»). A running worker reads it
+   * within seconds; `requeue` (running cards only, else 409) also releases the claim so the card
+   * restarts with the note in context. `ok` is the CLI's exit status — a refusal comes back as
+   * `ok:false` with its sentence in `stdout_tail`, not as an HTTP error.
+   */
+  kanbanComment(board: string, taskId: string, body: string, requeue = false): Promise<KanbanActionResponse> {
+    return this.request(
+      'POST',
+      `/v1/kanban/${encodeURIComponent(board)}/${encodeURIComponent(taskId)}/comment`,
+      requeue ? { body, requeue: true } : { body },
+      true,
+      KANBAN_WRITE_TIMEOUT_MS,
+    );
+  }
+
+  /**
+   * Move a card (the PC picks `unblock|reopen-review|promote|block|complete|archive` from the card's
+   * current status). Targets a worker owns (`review|running|scheduled`) and moves the CLI has no verb
+   * for are 409s (`KANBAN_STATUS_LOCKED|UNSUPPORTED|NO_CHANGE`).
+   */
+  kanbanStatus(board: string, taskId: string, req: KanbanStatusRequest): Promise<KanbanActionResponse> {
+    return this.request(
+      'POST',
+      `/v1/kanban/${encodeURIComponent(board)}/${encodeURIComponent(taskId)}/status`,
+      req,
+      true,
+      KANBAN_WRITE_TIMEOUT_MS,
+    );
+  }
+
+  /** Create a card (`hermes kanban create`); the new id comes back as `taskId`. */
+  kanbanCreate(board: string, req: KanbanCreateRequest): Promise<KanbanActionResponse> {
+    return this.request('POST', `/v1/kanban/${encodeURIComponent(board)}/tasks`, req, true, KANBAN_WRITE_TIMEOUT_MS);
+  }
+
+  /** Profiles a card can be given to (`hermes kanban assignees`). */
+  kanbanAssignees(board?: string): Promise<KanbanAssigneesResponse> {
+    const suffix = board ? `?board=${encodeURIComponent(board)}` : '';
+    return this.request('GET', `/v1/kanban/assignees${suffix}`);
   }
 
   /** Slash-command catalog from the gateway's own registry (desktop composer parity). */

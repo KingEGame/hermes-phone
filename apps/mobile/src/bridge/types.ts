@@ -542,6 +542,15 @@ export interface KanbanEvent {
   run_id: number | null;
 }
 
+/** A recovery step the PC's diagnostics suggest (`reclaim`, `unblock`, `cli_hint`, `reassign`, …). */
+export interface KanbanDiagnosticAction {
+  kind: string;
+  label: string;
+  suggested?: boolean;
+  payload?: { command?: string } | null;
+  [k: string]: unknown;
+}
+
 export interface KanbanDiagnostic {
   kind: string;
   severity: 'warning' | 'error' | 'critical' | string;
@@ -550,7 +559,7 @@ export interface KanbanDiagnostic {
   count?: number;
   first_seen_at?: number;
   last_seen_at?: number;
-  actions?: { kind: string; label: string; [k: string]: unknown }[];
+  actions?: KanbanDiagnosticAction[];
   [k: string]: unknown;
 }
 
@@ -593,6 +602,14 @@ export interface KanbanTaskDetail {
     last_failure_error: string | null;
     block_kind: string | null;
     completion_contract: string | null;
+    /** Desktop meta rows (absent from an older bridge). */
+    workspace_path?: string | null;
+    block_recurrences?: number | null;
+    consecutive_failures?: number | null;
+    worker_pid?: number | null;
+    model_override?: string | null;
+    provider_override?: string | null;
+    reasoning_effort?: string | null;
   };
   last_run: KanbanRun | null;
   comments: KanbanComment[];
@@ -612,6 +629,56 @@ export interface KanbanTaskDetail {
   child_results?: (KanbanTaskRef & { latest_summary: string | null; result: string | null })[];
   /** Sections the PC could not read (the rest is still valid), e.g. `['attachments']`. */
   degraded?: string[];
+}
+
+/**
+ * What `POST /v1/kanban/{board}/{task}/comment|status` and `POST /v1/kanban/{board}/tasks` answer:
+ * `ok` is the PC CLI's exit status (a refusal is `ok:false` with the CLI's own words in
+ * `stdout_tail`, not an HTTP error). `taskId` is the new card's id after a create.
+ */
+export interface KanbanActionResponse {
+  ok: boolean;
+  stdout_tail: string;
+  code: number | null;
+  timedOut: boolean;
+  taskId: string | null;
+  board: string;
+  action: 'comment' | 'status' | 'create';
+  /** Status moves only: where the card was and where it was asked to go. */
+  from?: string;
+  to?: string;
+}
+
+/** Body of `POST /v1/kanban/{board}/{task}/status`: only unlocked targets (`ready|blocked|done|archived`). */
+export interface KanbanStatusRequest {
+  to: string;
+  note?: string;
+}
+
+/** Body of `POST /v1/kanban/{board}/tasks`. */
+export interface KanbanCreateRequest {
+  title: string;
+  body?: string;
+  assignee?: string;
+  priority?: number;
+  parent?: string | string[];
+  /** A rough idea: the specifier agent rewrites it into a proper card. */
+  triage?: boolean;
+}
+
+export interface KanbanAssignee {
+  name: string;
+  onDisk: boolean;
+  counts: Record<string, number>;
+}
+
+/** `GET /v1/kanban/assignees` — who a new card can be given to. */
+export interface KanbanAssigneesResponse {
+  ok: boolean;
+  items: KanbanAssignee[];
+  stdout_tail: string;
+  code: number | null;
+  timedOut: boolean;
 }
 
 export interface PairCompleteRequest {

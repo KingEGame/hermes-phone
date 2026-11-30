@@ -3,15 +3,17 @@
  * cards below it, with «В работе» optionally split into lanes by profile. An empty column folds into
  * a narrow rail — dot, sideways label, count — and a tap on the rail (or the header chevron)
  * flips it. Columns the dispatcher owns (review/running/scheduled) are never a place to drop a card
- * into, so they carry no «+»; creating a card is the next card's job (P4).
+ * into, so they carry no «+»; the Триаж and К запуску columns do (what the PC can create from a phone
+ * — see `canCreateIn`), and the board screen has a floating «+» as well.
  *
  * The column scrolls on its own so the horizontal board and the vertical list do not fight; the
  * pull-to-refresh lives here because this is the surface the thumb is already on.
  */
 import React from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { ChevronLeft } from 'lucide-react-native';
+import { ChevronLeft, Plus } from 'lucide-react-native';
 import type { KanbanTask } from '../../bridge/types';
+import { canCreateIn } from '../../kanban/actions';
 import { RAIL_WIDTH, UNASSIGNED_LANE, columnTone, runningLanes } from '../../kanban/board';
 import { columnLabel, ru } from '../../kanban/i18n';
 import { radii, spacing, usePalette, useThemedStyles, type Palette } from '../../theme';
@@ -32,9 +34,11 @@ interface Props {
   refreshing: boolean;
   onRefresh: () => void;
   onOpen: (task: KanbanTask) => void;
+  /** The «+» in the header — only columns a card can be created in (`canCreateIn`) show it. */
+  onCreate?: (column: string) => void;
 }
 
-export function Column({ name, tasks, total, collapsed, onToggle, lanes, width, nowSec, refreshing, onRefresh, onOpen }: Props) {
+export function Column({ name, tasks, total, collapsed, onToggle, lanes, width, nowSec, refreshing, onRefresh, onOpen, onCreate }: Props) {
   const styles = useThemedStyles(makeStyles);
   const colors = usePalette();
   const tone = columnTone(name, colors.muted);
@@ -72,6 +76,7 @@ export function Column({ name, tasks, total, collapsed, onToggle, lanes, width, 
   }
 
   const grouped = runningLanes(name, tasks, lanes);
+  const showAdd = Boolean(onCreate) && canCreateIn(name);
   const card = (task: KanbanTask) => <TaskCard key={task.id} task={task} tone={tone} nowSec={nowSec} onOpen={onOpen} />;
 
   return (
@@ -82,12 +87,24 @@ export function Column({ name, tasks, total, collapsed, onToggle, lanes, width, 
           {label}
         </Text>
         <Text style={styles.count}>{total}</Text>
+        {showAdd ? (
+          <Pressable
+            onPress={() => onCreate?.(name)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={ru.newTaskIn(label)}
+            style={styles.add}
+            testID={`kanban-add-${name}`}
+          >
+            <Plus size={16} color={colors.muted} />
+          </Pressable>
+        ) : null}
         <Pressable
           onPress={onToggle}
           hitSlop={10}
           accessibilityRole="button"
           accessibilityLabel={ru.collapse(label)}
-          style={styles.fold}
+          style={[styles.fold, showAdd && styles.foldNext]}
           testID={`kanban-fold-${name}`}
         >
           <ChevronLeft size={16} color={colors.muted} />
@@ -140,6 +157,8 @@ const makeStyles = (colors: Palette) =>
     },
     count: { fontSize: 10, color: colors.borderStrong, fontVariant: ['tabular-nums'] },
     fold: { marginLeft: 'auto', width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
+    add: { marginLeft: 'auto', width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
+    foldNext: { marginLeft: 0 },
     body: { padding: spacing.xs, gap: spacing.xs, paddingBottom: spacing.md, flexGrow: 1 },
     empty: { color: colors.borderStrong, fontSize: 11, textAlign: 'center', paddingVertical: spacing.md },
     lane: { gap: spacing.xs },
