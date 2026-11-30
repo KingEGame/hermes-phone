@@ -259,12 +259,59 @@ class HermesBackgroundModule : Module() {
       PhoneTools.location(context, id)
     }
 
+    // MATE-A4 intents: an alarm (system clock, no UI) and the calendar's editor (no calendar permission). JS decides whether.
+    Function("phoneAlarm") { hour: Int, minute: Int, label: String ->
+      PhoneTools.setAlarm(context, hour, minute, label)
+    }
+
+    Function("phoneCalendarEvent") { title: String, startMs: Double, endMs: Double, location: String, description: String ->
+      PhoneTools.insertCalendarEvent(context, title, startMs.toLong(), endMs.toLong(), location, description)
+    }
+
+    // MATE-A4 sensors. JS decides WHEN (consent, visible activity, quiet hours, pause); native samples and windows.
+    // `nodeSensorsStart` returns "ok" or "blocked:<reason>"; the numbers arrive as `onNodeSensor` events, one per second.
+    Function("nodeSensorsStart") { kinds: List<String> ->
+      NodeSensors.start(context, kinds)
+    }
+
+    Function("nodeSensorsStop") {
+      NodeSensors.stop()
+    }
+
+    // Other apps' notifications: keys and app labels only (see NodeNotifications). Access is granted on Android's own page.
+    Function("nodeNotifAccess") {
+      NodeNotifications.access(context)
+    }
+
+    Function("nodeNotifOpenSettings") {
+      NodeNotifications.openSettings(context)
+    }
+
+    Function("nodeNotifSetActive") { on: Boolean ->
+      NodeNotifications.setActive(context, on)
+    }
+
+    // Usage stats: three numbers for a window, no app names.
+    Function("nodeUsageAccess") {
+      NodeUsage.access(context)
+    }
+
+    Function("nodeUsageOpenSettings") {
+      NodeUsage.openSettings(context)
+    }
+
+    Function("nodeUsageQuery") { windowMin: Double ->
+      NodeUsage.query(context, windowMin)
+    }
+
     OnCreate {
       PhoneTools.onEvent = { emit("onPhoneTool", it) }
       NodeBridge.answerListener = { emit("onNodeAnswer", mapOf<String, Any?>()) }
       NodeAudio.onEvent = { emit("onNodeAudio", it) }
       NodePresence.onEvent = { emit("onNodePresence", it) }
       NodeSpeaker.onEvent = { emit("onNodeTts", it) }
+      NodeSensors.onEvent = { emit("onNodeSensor", it) }
+      NodeNotifications.onEvent = { emit("onNodeNotif", it) }
     }
 
     OnDestroy {
@@ -278,11 +325,15 @@ class HermesBackgroundModule : Module() {
       NodeAudio.stop("stopped", "module_destroyed")
       NodeSpeaker.onEvent = null
       NodeSpeaker.stop("module_destroyed")
+      // ... and the accelerometer / light listeners and the notification stream (fail closed).
+      NodeSensors.onEvent = null
+      NodeSensors.stop()
+      NodeNotifications.release()
     }
 
     // Single Events(...) call: repeated calls overwrite eventsDefinition (last one wins),
     // and sendEvent() rejects any name not in the final list ("Unsupported event").
-    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer", "onNodeAudio", "onNodeTts", "onNodeFrame", "onNodePresence", "onPhoneTool")
+    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer", "onNodeAudio", "onNodeTts", "onNodeFrame", "onNodePresence", "onPhoneTool", "onNodeSensor", "onNodeNotif")
   }
 
   private val lastNodeFrameAt = java.util.concurrent.atomic.AtomicLong(0)

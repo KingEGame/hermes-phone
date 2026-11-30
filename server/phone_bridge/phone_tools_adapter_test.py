@@ -108,7 +108,7 @@ async def main():
     rt = pt.runtime_path(home)
     check("runtime file written, 0600", rt.is_file() and stat.S_IMODE(rt.stat().st_mode) == 0o600)
     check("check_fn sees a running bridge", pt.bridge_running(home))
-    check("six tools registered on the Hermes context", sorted(ctx.tools) == sorted(f"phone_{t}" for t in pt.TOOLS),
+    check("all tools registered on the Hermes context", sorted(ctx.tools) == sorted(f"phone_{t}" for t in pt.TOOLS),
           str(sorted(ctx.tools)))
 
     vctx = ssl.create_default_context(cafile=str(ad._tls_dir / "root-ca.pem"))
@@ -164,8 +164,17 @@ async def main():
             res = await call("timer", {})
             check("bad arguments are refused before the phone", res["status"] == "invalid" and len(seen) == 2, str(res))
 
+            res = await call("alarm", {"time": "07:30", "label": "gym"})
+            check("alarm: HH:MM becomes hour/minute on the wire", res["ok"] and seen[-1]["tool"] == "alarm"
+                  and seen[-1]["args"] == {"hour": 7, "minute": 30, "label": "gym"}, str(seen[-1]))
+            res = await call("event", {"title": "Врач", "start": "2026-12-01T15:30:00+00:00", "duration_minutes": 30})
+            check("event: ISO start becomes epoch ms, end = start + duration", res["ok"] and seen[-1]["tool"] == "event"
+                  and seen[-1]["args"]["startMs"] == 1796139000000 and seen[-1]["args"]["endMs"] == 1796140800000, str(seen[-1]))
+            res = await call("event", {"title": "x", "start": "soon"})
+            check("a bad event time is refused before the phone", res["status"] == "invalid" and len(seen) == 4, str(res))
+
             res = await call("open_url", {"url": "javascript:alert(1)"})
-            check("a non-http link never reaches the phone", res["status"] == "invalid" and len(seen) == 2, str(res))
+            check("a non-http link never reaches the phone", res["status"] == "invalid" and len(seen) == 4, str(res))
 
             ws.phone_behave = None
             await ws.close(); task.cancel()

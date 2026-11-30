@@ -28,6 +28,7 @@ import { FaceView } from '../face/FaceView';
 import { liveFace } from '../face/liveFace';
 import { useNode } from '../node/NodeProvider';
 import { useMateLive } from '../node/useMateLive';
+import { SensorSwitchesCard } from '../node/sensors/SensorSwitchesCard';
 import { LOCAL_QUIET_MS, PAUSE_MS, activeUntil, quietLine, type MateKind, type SensorTone } from '../node/view';
 import { enableEntry, shouldAutoOpen } from '../node/onboarding';
 
@@ -230,10 +231,12 @@ function MatePanel({ navigation }: { navigation: ScreenProps<'Mate'>['navigation
         ))}
       </View>
 
+      <SensorSwitchesCard />
+
       <View style={styles.panelRow}>
         <PanelButton
           label={paused ? 'Возобновить' : 'Пауза на 1 ч'}
-          hint={paused ? live.status.line : 'отпускает микрофон, камеру и динамик'}
+          hint={paused ? live.status.line : 'отпускает микрофон, камеру, динамик и датчики'}
           onPress={() => void (paused ? node.resume() : node.pause(PAUSE_MS))}
           disabled={!node.enabled && !paused}
           testID="mate-pause"

@@ -12,6 +12,16 @@
   <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
   <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
+  <!-- MATE-A4: app labels for the notification count («Telegram: 3»). Without package visibility Android 11+ hides other
+       apps' labels from getApplicationInfo; this makes the apps that have a launcher icon visible (labels only, no
+       QUERY_ALL_PACKAGES). Anything else falls back to the last segment of its package name. -->
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.MAIN" />
+      <category android:name="android.intent.category.LAUNCHER" />
+    </intent>
+  </queries>
+
   <application>
     <service
       android:name="expo.modules.hermesbackground.HermesBridgeService"

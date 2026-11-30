@@ -28,6 +28,9 @@ import { NodeAudioController } from './audio';
 import { nativeAudio } from './audio.device';
 import { NodePresenceController, mergeSensors, thermalLevel } from './presence';
 import { nativePresence } from './presence.device';
+import { nativeSensors } from './sensors/device';
+import { NodeSensorsController } from './sensors/controller';
+import { liveSensors } from './sensors/live';
 import { NodeChannel, systemClock, type AnswerResult } from './channel';
 import { metaConfigStore } from './configCache';
 import { nodeEvents, type LinkInfo } from './events';
@@ -37,12 +40,12 @@ import { NODE_HOST_KEY, SILENT_ALERT_KEY, SILENT_ALERT_MS, SILENT_ALERT_TEXT, SI
 import { CONSENT_KEY, NO_LOCAL_CONSENT, ONBOARDED_KEY, parseConsent, serializeConsent, withLocalConsent, type LocalConsent, type SensorKey } from './onboarding';
 import { NodeOutbox, TOPIC_EVENT, TOPIC_STATUS } from './outbox';
 import { openNodeDb } from './outbox.device';
-import { isNodeId, nodeUrl, CAMERA_CAPABILITY, MIC_CAPABILITY, SPEAKER_CAPABILITY, type StatusPayload } from './protocol';
+import { isNodeId, nodeUrl, CAMERA_CAPABILITY, MIC_CAPABILITY, SENSORS_CAPABILITY, SPEAKER_CAPABILITY, type StatusPayload } from './protocol';
 import { openNodeSocket } from './socket';
 import { nativeSpeaker } from './tts.device';
 import { NodeSpeakerBridge } from './tts';
 import { StatusReporter, parseStartReason, type NativeSnapshot, type StatusInput } from './status';
-import { EMPTY_CARDS, LOCAL_QUIET_MS, PAUSE_MS, activeUntil, cardTitle, notifyKey, reduceCards, uiState, withLocalQuiet, type CardAction, type CardState, type NodeUiState } from './view';
+import { EMPTY_CARDS, LOCAL_QUIET_MS, PAUSE_MS, activeUntil, cardTitle, notifyKey, quietNow, reduceCards, uiState, withLocalQuiet, type CardAction, type CardState, type NodeUiState } from './view';
 
 const ENABLED_KEY = 'node_enabled';
 const NODE_ID_KEY = 'node_id';
@@ -210,6 +213,11 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       setQuietUntil(null);
     }
   }, []);
+  // The agent's phone tools and the Mate panel read the pause from the sensor store (MATE-A4): «Пауза» turns the sensors,
+  // the position and the calendar tools off at once. Until the saved pause is read the store refuses everything.
+  useEffect(() => {
+    if (ready) liveSensors.setPausedUntil(pausedUntil);
+  }, [ready, pausedUntil]);
   // The pause and the local quiet window end on their own: one timer to each end.
   useEffect(() => {
     if (pausedUntil === null) return;
@@ -293,6 +301,32 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
             onResult: (present) => liveDesk.onPresence(present), // someone sat down: wake the desk screen, locally
           })
         : null;
+      // The phone's other sensors (MATE-A4): motion and light (SensorManager), other apps' notifications (counts and labels only),
+      // usage numbers. Each has its own flag in `liveSensors`; this decides WHEN it may run. Absent in an APK without the native part.
+      const sensors: NodeSensorsController | null =
+        nativeSensors.motionLightAvailable || nativeSensors.notifAvailable || nativeSensors.usageAvailable
+          ? new NodeSensorsController({
+              native: nativeSensors,
+              now: () => Date.now(),
+              consent: () => liveSensors.getConsent(),
+              pausedUntil: () => liveSensors.getPausedUntil(),
+              quiet: () => quietNow(channel.getConfig().quiet_hours, quietUntilRef.current, Date.now()),
+              pcConsent: () => channel.getConfig().consent.sensors === true,
+              link: () => {
+                const l = channel.info();
+                return { live: l.kind === 'live', sensorsFeature: l.features?.sensors ?? 0 };
+              },
+              appActive: () => AppState.currentState === 'active',
+              send: (payload) => channel.sendSensors(payload),
+              emitPickedUp: () => void channel.emit(TOPIC_EVENT, { kind: 'picked_up' }),
+              onPickup: () => liveDesk.wake(Date.now()),
+              onAmbient: (bucket) => liveDesk.setAmbient(bucket),
+              onChange: (views) => {
+                liveSensors.setViews(views);
+                reporter.poke();
+              },
+            })
+          : null;
       // The node speaker (MP-N16): plays `tts.*` natively; JS only hears when a sentence became audible and keeps the
       // channel's "the PC is talking" clock honest for frames that never reach it.
       const speaker: NodeSpeakerBridge | null = nativeSpeaker.available
@@ -314,8 +348,8 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         // `mic` / `speaker` / `camera` are declared only by a build that has the native part; the gateway still answers
         // NOT_ENABLED for the microphone and the camera until the owner's consent is in the config (§2.8). The speaker needs
         // no consent (§6.1).
-        extraCapabilities: [...(audio ? [MIC_CAPABILITY] : []), ...(speaker ? [SPEAKER_CAPABILITY] : []), ...(presence ? [CAMERA_CAPABILITY] : [])],
-        sensors: mergeSensors(audio?.sensors, presence?.sensors),
+        extraCapabilities: [...(audio ? [MIC_CAPABILITY] : []), ...(speaker ? [SPEAKER_CAPABILITY] : []), ...(presence ? [CAMERA_CAPABILITY] : []), ...(sensors ? [SENSORS_CAPABILITY] : [])],
+        sensors: mergeSensors(audio?.sensors, presence?.sensors, sensors?.control()),
         // The best address first (what the bridge socket uses), then the PC's other known ones, two tries each.
         url: (attempt) => {
           const b = bridgeRef.current;
@@ -352,7 +386,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
             dimReason: desk ? desk.reason : null,
             face,
             outbox: { pending: stats.pending, oldestAgeS: stats.oldestAgeS },
-            sensorsOn: { mic: audio?.listening() ?? false, camera: presence?.cameraOpen() ?? false, sensors: false }, // true only in `audio.hb listening` / while a burst has the camera open (§6.2 rule 8)
+            sensorsOn: { mic: audio?.listening() ?? false, camera: presence?.cameraOpen() ?? false, sensors: sensors?.reporting() ?? false }, // sensors: true only while something is being REPORTED to the PC (the gateway compares it with consent.sensors)
           };
         },
       });
@@ -381,10 +415,12 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         if (l.kind === 'live') reporter.poke();
         audio?.onLink(l);
         presence?.onLink(l);
+        sensors?.onLink(l.kind === 'live');
       });
       const offConfig = nodeEvents.config.on((c) => {
         audio?.onConfig(c.previous, c.config);
         presence?.onConfig(c.previous, c.config);
+        sensors?.onConfig(c.config.consent.sensors === true);
         speaker?.onConfig(c.config);
         pushMicIndicator();
       });
@@ -405,6 +441,8 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         : null;
       // Bursts are due, quiet hours and heat change on the clock too: the same one look per second.
       const presenceTick = presence ? setInterval(() => presence.tick(), 1000) : null;
+      // The other sensors' gate is re-read on the same one look per second (a flag, the pause, quiet hours, the link).
+      const sensorsTick = sensors ? setInterval(() => sensors.tick(), 1000) : null;
       // The listening meter of the face follows the LOCAL microphone level (no round trip to the PC, §6.3): ten looks a
       // second, and only while the face is in `listening` (the native call is skipped otherwise).
       const meterTick = audio
@@ -438,6 +476,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       const offApp = AppState.addEventListener('change', (st) => {
         audio?.onApp(st === 'active'); // a resume is the one moment a refused microphone start may be tried again
         presence?.onApp(st === 'active'); // ... and the camera's
+        sensors?.onApp(st === 'active'); // ... and the motion / light sensors'
         if (st === 'active') {
           // The in-app cards are in front now: drop the shade copies, then catch up.
           for (const q of openAsks.keys()) HermesBackground.nodeNotifyCancel(q);
@@ -464,6 +503,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       reporter.start();
       audio?.start();
       presence?.start();
+      sensors?.start();
       if (presence) liveIndicators.setCamera(presence.view());
       speaker?.start();
       setHasSpeaker(speaker !== null);
@@ -478,8 +518,10 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         if (audioTick) clearInterval(audioTick);
         if (meterTick) clearInterval(meterTick);
         if (presenceTick) clearInterval(presenceTick);
+        if (sensorsTick) clearInterval(sensorsTick);
         audio?.dispose(); // switching the node off releases the microphone with it
         presence?.dispose(); // ... and the camera
+        sensors?.dispose(); // ... and the motion, light, notification and usage sensors
         speaker?.dispose(); // ... and silences the speaker
         liveIndicators.reset(); // no glyph for a node that is off
         offNotify();

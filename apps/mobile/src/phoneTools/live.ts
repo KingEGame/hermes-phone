@@ -4,6 +4,8 @@
  * `BridgeProvider` and the host component must see the same state without a second store.
  */
 import { deviceKV } from '../bridge/pairing.device';
+import { gateWhyText } from '../node/sensors/gate';
+import { liveSensors } from '../node/sensors/live';
 import { availableTools, deviceDeps } from './device';
 import { PHONE_TOOLS_KEY, parsePhoneToolsEnabled, serializePhoneToolsEnabled } from './prefs';
 import { PromptStore } from './prompts';
@@ -18,7 +20,17 @@ let loaded = false;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
-const runner = new PhoneToolRunner(deviceDeps(phonePrompts, () => enabled === true));
+const runner = new PhoneToolRunner(
+  deviceDeps(
+    phonePrompts,
+    () => enabled === true,
+    // `geo` and `calendar` are the owner's switches in the Mate panel; the store answers «unread» until they are read (fail closed).
+    (id) => {
+      const g = liveSensors.gate(id);
+      return { allowed: g.allowed, reason: gateWhyText(id, g.why) };
+    },
+  ),
+);
 
 async function load(): Promise<void> {
   if (loaded) return;

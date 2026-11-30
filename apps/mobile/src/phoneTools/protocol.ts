@@ -9,8 +9,14 @@
  */
 import type { WsPhoneCmd } from '../bridge/types';
 
-export const PHONE_TOOL_NAMES = ['notify', 'ask', 'speak', 'timer', 'open_url', 'location'] as const;
+export const PHONE_TOOL_NAMES = ['notify', 'ask', 'speak', 'timer', 'open_url', 'location', 'alarm', 'event'] as const;
 export type PhoneToolName = (typeof PHONE_TOOL_NAMES)[number];
+
+/**
+ * The sensor switch (MATE-A4) a tool answers to, when it has one: `geo` for the position, `calendar` for everything that
+ * goes through the system clock or the calendar. Off, unread or paused → the command answers `denied`.
+ */
+export const TOOL_SENSOR: Partial<Record<PhoneToolName, 'geo' | 'calendar'>> = { location: 'geo', timer: 'calendar', alarm: 'calendar', event: 'calendar' };
 
 /** What a phone may say about one command. `denied` = the owner (or their switch) said no: the agent must not retry. */
 export type PhoneStatus = 'done' | 'denied' | 'dismissed' | 'unavailable' | 'needs_foreground' | 'failed';

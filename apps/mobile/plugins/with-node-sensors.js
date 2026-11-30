@@ -21,6 +21,14 @@
  * whose class is missing would fail a release lint. Its permission `FOREGROUND_SERVICE_CAMERA` comes with it; the plain
  * camera permission is declared by the QR scanner's plugin, and the owner grants it at runtime once.
  *
+ * MATE-A4 (declared only when the class file exists, like the presence service):
+ *  - `NodeNotificationListener` — the system-bound notification listener (`exported`, guarded by
+ *    `BIND_NOTIFICATION_LISTENER_SERVICE`, the one intent filter Android needs). It is NOT a receiver and starts nothing:
+ *    the owner enables it on Android's own page, the system binds it, and it is silent until JS switches it on.
+ *  - `PACKAGE_USAGE_STATS` (`tools:ignore="ProtectedPermissions"`; the owner grants usage access on Android's own page),
+ *    with the `xmlns:tools` declaration on the manifest root.
+ *  No calendar permission, no location permission: the calendar is an intent into the owner's calendar app.
+ *
  * `addNodeSensors` is the pure part (a manifest object in, the same object out, idempotent) and is what the tests call.
  */
 const fs = require('node:fs');
@@ -30,6 +38,11 @@ const { withAndroidManifest, AndroidConfig } = require('expo/config-plugins');
 const MODULE_PACKAGE = 'expo.modules.hermesbackground';
 const AUDIO_SERVICE = `${MODULE_PACKAGE}.NodeAudioService`;
 const PRESENCE_SERVICE = `${MODULE_PACKAGE}.NodePresenceService`;
+const NOTIF_SERVICE = `${MODULE_PACKAGE}.NodeNotificationListener`;
+const NOTIF_ACTION = 'android.service.notification.NotificationListenerService';
+const NOTIF_BIND_PERMISSION = 'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE';
+const USAGE_PERMISSION = 'android.permission.PACKAGE_USAGE_STATS';
+const TOOLS_NS = 'http://schemas.android.com/tools';
 
 const PERM = 'android.permission.';
 const AUDIO_PERMISSIONS = [`${PERM}RECORD_AUDIO`, `${PERM}FOREGROUND_SERVICE_MICROPHONE`, `${PERM}MODIFY_AUDIO_SETTINGS`];
@@ -52,9 +65,39 @@ function upsertService(app, name, type) {
   else app.service.push(element);
 }
 
+/** The notification listener: replaced when it exists, so an old flag set can never linger. */
+function upsertNotificationListener(app) {
+  app.service = app.service ?? [];
+  const element = {
+    $: {
+      'android:name': NOTIF_SERVICE,
+      'android:exported': 'true',
+      'android:permission': NOTIF_BIND_PERMISSION,
+      'android:label': '@string/app_name',
+    },
+    'intent-filter': [{ action: [{ $: { 'android:name': NOTIF_ACTION } }] }],
+  };
+  const at = app.service.findIndex((s) => s.$ && s.$['android:name'] === NOTIF_SERVICE);
+  if (at >= 0) app.service[at] = element;
+  else app.service.push(element);
+}
+
+/** `PACKAGE_USAGE_STATS` once, with `tools:ignore`, and the `xmlns:tools` the attribute needs on the root. */
+function addUsagePermission(manifest) {
+  const root = manifest.manifest;
+  root.$ = root.$ ?? {};
+  root.$['xmlns:tools'] = TOOLS_NS;
+  root['uses-permission'] = root['uses-permission'] ?? [];
+  const at = root['uses-permission'].findIndex((p) => p.$ && p.$['android:name'] === USAGE_PERMISSION);
+  const element = { $: { 'android:name': USAGE_PERMISSION, 'tools:ignore': 'ProtectedPermissions' } };
+  if (at >= 0) root['uses-permission'][at] = element;
+  else root['uses-permission'].push(element);
+}
+
 /**
  * @param manifest the parsed AndroidManifest (`{ manifest: { application: [...] } }`)
- * @param opts `{ presence?: boolean }` — also declare the camera service of MP-N17 (its class must exist)
+ * @param opts `{ presence?, notifications?, usage? }` — also declare the camera service of MP-N17, the notification
+ *   listener and the usage-stats permission of MATE-A4 (each only once its class exists in the module)
  */
 function addNodeSensors(manifest, opts = {}) {
   const app = AndroidConfig.Manifest.getMainApplicationOrThrow(manifest);
@@ -64,7 +107,23 @@ function addNodeSensors(manifest, opts = {}) {
     for (const p of PRESENCE_PERMISSIONS) addPermission(manifest, p);
     upsertService(app, PRESENCE_SERVICE, 'camera');
   }
+  if (opts.notifications === true) upsertNotificationListener(app);
+  if (opts.usage === true) addUsagePermission(manifest);
   return manifest;
+}
+
+function moduleFileExists(name) {
+  return fs.existsSync(path.join(__dirname, '..', 'modules', 'hermes-background', 'android', 'src', 'main', 'java', 'expo', 'modules', 'hermesbackground', name));
+}
+
+/** Is the notification listener's class in the module yet? (MATE-A4.) */
+function notificationListenerExists() {
+  return moduleFileExists('NodeNotificationListener.kt');
+}
+
+/** Is the usage-stats reader in the module yet? (MATE-A4.) */
+function usageReaderExists() {
+  return moduleFileExists('NodeUsage.kt');
 }
 
 /** Is the camera service's class in the module yet? (MP-N17 adds it; until then nothing refers to it.) */
@@ -75,7 +134,7 @@ function presenceServiceExists() {
 
 const withNodeSensors = (config) =>
   withAndroidManifest(config, (cfg) => {
-    addNodeSensors(cfg.modResults, { presence: presenceServiceExists() });
+    addNodeSensors(cfg.modResults, { presence: presenceServiceExists(), notifications: notificationListenerExists(), usage: usageReaderExists() });
     return cfg;
   });
 
@@ -84,3 +143,7 @@ module.exports.addNodeSensors = addNodeSensors;
 module.exports.AUDIO_SERVICE = AUDIO_SERVICE;
 module.exports.PRESENCE_SERVICE = PRESENCE_SERVICE;
 module.exports.presenceServiceExists = presenceServiceExists;
+module.exports.NOTIF_SERVICE = NOTIF_SERVICE;
+module.exports.USAGE_PERMISSION = USAGE_PERMISSION;
+module.exports.notificationListenerExists = notificationListenerExists;
+module.exports.usageReaderExists = usageReaderExists;

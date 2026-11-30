@@ -19,6 +19,20 @@ interface NativeHermesBackground {
   phoneTimer?(seconds: number, label: string): string;
   phoneSpeak?(id: string, text: string, language: string): void;
   phoneLocation?(id: string): void;
+  /** MATE-A4: an alarm through the system clock and the calendar's editor (an intent, no calendar permission). */
+  phoneAlarm?(hour: number, minute: number, label: string): string;
+  phoneCalendarEvent?(title: string, startMs: number, endMs: number, location: string, description: string): string;
+  /** MATE-A4: accelerometer + light. One `onNodeSensor` event per second with samples. */
+  nodeSensorsStart?(kinds: string[]): string;
+  nodeSensorsStop?(): void;
+  /** MATE-A4: other apps' notifications as keys and app labels only (`onNodeNotif`). The grant is Android's own page. */
+  nodeNotifAccess?(): string;
+  nodeNotifOpenSettings?(): boolean;
+  nodeNotifSetActive?(on: boolean): void;
+  /** MATE-A4: usage stats aggregates for a window. */
+  nodeUsageAccess?(): string;
+  nodeUsageOpenSettings?(): boolean;
+  nodeUsageQuery?(windowMin: number): NodeUsageStats | null;
   /** Desk mode (optional): window brightness 0..1 (negative = the system's), immersive system bars. */
   setDesk?(immersive: boolean, brightness: number): void;
   /** Mate node microphone (MP-N15, optional: an APK without it simply has no microphone). */
@@ -38,7 +52,7 @@ interface NativeHermesBackground {
   nodePresenceBurst?(id: number, request: Record<string, unknown>): string;
   nodePresenceState?(): string;
   addListener(
-    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer' | 'onNodeAudio' | 'onNodeTts' | 'onNodeFrame' | 'onNodePresence' | 'onPhoneTool',
+    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer' | 'onNodeAudio' | 'onNodeTts' | 'onNodeFrame' | 'onNodePresence' | 'onPhoneTool' | 'onNodeSensor' | 'onNodeNotif',
     handler: (body: Record<string, unknown>) => void,
   ): { remove: () => void };
 }
@@ -107,6 +121,34 @@ export type PhoneToolNativeEvent =
       accuracy_m?: number | null;
       at?: number;
     };
+
+/** Usage-stats aggregates for the last `windowMin` minutes. No app names, ever. */
+export interface NodeUsageStats {
+  windowMin: number;
+  screenOnMin: number;
+  switches: number;
+  longestFocusMin: number;
+}
+
+/** `granted` only when the owner enabled the access on Android's own settings page. */
+export type NodeSystemAccess = 'granted' | 'denied' | 'unavailable';
+
+/**
+ * What the native sensors tell JS (`onNodeSensor`, MATE-A4): one event per second that had samples. `meanDev` / `peakDev`
+ * are the mean / max of |‖a‖ − 9.80665| in m/s² over the window, `lux` the mean illuminance. Labels and thresholds are TS.
+ */
+export type NodeSensorNativeEvent =
+  | { type: 'motion'; meanDev: number; peakDev: number; n: number }
+  | { type: 'light'; lux: number };
+
+/**
+ * What the native notification listener tells JS (`onNodeNotif`, MATE-A4): an opaque `key` (never forwarded) and the
+ * posting app's display label. No title, no text, no package, no icon exists on this path. Only while switched on.
+ */
+export type NodeNotifNativeEvent =
+  | { type: 'snapshot'; items: Array<{ key: string; app: string }> }
+  | { type: 'posted'; key: string; app: string }
+  | { type: 'removed'; key: string };
 
 const native = requireOptionalNativeModule<NativeHermesBackground>('HermesBackground');
 
@@ -231,6 +273,108 @@ export const HermesBackground = {
   },
   onPhoneTool(handler: (e: PhoneToolNativeEvent) => void): (() => void) | undefined {
     return native?.addListener('onPhoneTool', (b) => handler(b as unknown as PhoneToolNativeEvent))?.remove;
+  },
+
+  // MATE-A4 intents. Each is false/`unavailable` in an APK that predates it.
+  phoneAlarmAvailable: native?.phoneAlarm != null,
+  phoneCalendarAvailable: native?.phoneCalendarEvent != null,
+  /** Set an alarm through the system clock (no UI): `ok | unavailable | failed`. Only while the app is on screen. */
+  phoneAlarm(hour: number, minute: number, label: string): 'ok' | 'unavailable' | 'failed' {
+    try {
+      const r = native?.phoneAlarm?.(hour, minute, label);
+      return r === 'ok' || r === 'unavailable' ? r : 'failed';
+    } catch {
+      return 'failed';
+    }
+  },
+  /** Open the calendar's editor with the event filled in (no calendar permission): `ok | unavailable | failed`. */
+  phoneCalendarEvent(title: string, startMs: number, endMs: number, location: string, description: string): 'ok' | 'unavailable' | 'failed' {
+    try {
+      const r = native?.phoneCalendarEvent?.(title, startMs, endMs, location, description);
+      return r === 'ok' || r === 'unavailable' ? r : 'failed';
+    } catch {
+      return 'failed';
+    }
+  },
+
+  // MATE-A4 sensors: accelerometer + light. JS decides when; native windows the samples (one event per second).
+  nodeSensorsAvailable: native?.nodeSensorsStart != null,
+  /** Replace the running set (`motion`, `light`): `"ok"`, `"blocked:no_sensor"` or `"blocked:<reason>"`. Idempotent. */
+  nodeSensorsStart(kinds: Array<'motion' | 'light'>): string {
+    try {
+      return native?.nodeSensorsStart?.([...kinds]) ?? 'blocked:unavailable';
+    } catch (e) {
+      return `blocked:${(e as Error)?.name || 'error'}`;
+    }
+  },
+  /** Unregister every sensor now. Idempotent. */
+  nodeSensorsStop(): void {
+    try {
+      native?.nodeSensorsStop?.();
+    } catch {
+      /* nothing to release */
+    }
+  },
+  onNodeSensor(handler: (e: NodeSensorNativeEvent) => void): (() => void) | undefined {
+    return native?.addListener('onNodeSensor', (b) => handler(b as unknown as NodeSensorNativeEvent))?.remove;
+  },
+
+  // MATE-A4 notifications of other apps: keys + app labels only. The owner grants the access on Android's own page.
+  nodeNotifAvailable: native?.nodeNotifSetActive != null,
+  nodeNotifAccess(): NodeSystemAccess {
+    try {
+      const r = native?.nodeNotifAccess?.();
+      return r === 'granted' || r === 'denied' ? r : 'unavailable';
+    } catch {
+      return 'unavailable';
+    }
+  },
+  nodeNotifOpenSettings(): boolean {
+    try {
+      return native?.nodeNotifOpenSettings?.() === true;
+    } catch {
+      return false;
+    }
+  },
+  /** Off (the default) = native emits nothing and keeps nothing. On = one snapshot, then posted/removed. */
+  nodeNotifSetActive(on: boolean): void {
+    try {
+      native?.nodeNotifSetActive?.(on);
+    } catch {
+      /* the next call carries it */
+    }
+  },
+  onNodeNotif(handler: (e: NodeNotifNativeEvent) => void): (() => void) | undefined {
+    return native?.addListener('onNodeNotif', (b) => handler(b as unknown as NodeNotifNativeEvent))?.remove;
+  },
+
+  // MATE-A4 usage stats: three numbers for a window, no app names.
+  nodeUsageAvailable: native?.nodeUsageQuery != null,
+  nodeUsageAccess(): NodeSystemAccess {
+    try {
+      const r = native?.nodeUsageAccess?.();
+      return r === 'granted' || r === 'denied' ? r : 'unavailable';
+    } catch {
+      return 'unavailable';
+    }
+  },
+  nodeUsageOpenSettings(): boolean {
+    try {
+      return native?.nodeUsageOpenSettings?.() === true;
+    } catch {
+      return false;
+    }
+  },
+  /** The last `windowMin` minutes (clamped to 1..180 natively); null without the owner's access or on any error. */
+  nodeUsageQuery(windowMin: number): NodeUsageStats | null {
+    try {
+      const r = native?.nodeUsageQuery?.(windowMin);
+      if (r == null) return null;
+      const ok = [r.windowMin, r.screenOnMin, r.switches, r.longestFocusMin].every((v) => typeof v === 'number' && Number.isFinite(v));
+      return ok ? { windowMin: r.windowMin, screenOnMin: r.screenOnMin, switches: r.switches, longestFocusMin: r.longestFocusMin } : null;
+    } catch {
+      return null;
+    }
   },
 
   // Mate node microphone (MP-N15). JS decides when (src/node/audio.ts); the samples never pass through JS: the native

@@ -10,6 +10,9 @@ import { liveDesk } from '../desk/liveDesk';
 import { liveFace } from '../face/liveFace';
 import { liveIndicators } from './liveIndicators';
 import { useNode } from './NodeProvider';
+import { sensorsPresent } from './sensors/device';
+import { extraSensorRows, withExtraRows } from './sensors/rows';
+import { useSensors } from './sensors/useSensors';
 import { mateStatus, quietNow, sensorRows, type MateStatus, type SensorRow } from './view';
 
 export const MATE_LIVE_TICK_MS = 1000;
@@ -26,6 +29,7 @@ export interface MateLive {
 
 export function useMateLive(): MateLive {
   const node = useNode();
+  const sensorState = useSensors();
   const focused = useIsFocused();
   const [nowMs, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -40,7 +44,11 @@ export function useMateLive(): MateLive {
   const base = { state: node.state, pausedUntilMs: node.pausedUntil, nowMs, quiet, input: liveIndicators.snapshot() };
   return {
     status: mateStatus({ ...base, expression: liveFace().expression }),
-    sensors: sensorRows({ ...base, speakerPresent: node.hasSpeaker, rttMs: node.link?.rttMs ?? null }),
+    sensors: withExtraRows(
+      sensorRows({ ...base, speakerPresent: node.hasSpeaker, rttMs: node.link?.rttMs ?? null }),
+      // The MATE-A4 sensors, one row each: the owner's flag, the pause (the node's own pause time) and what the controller sees.
+      extraSensorRows({ consent: sensorState.consent, pausedUntilMs: node.pausedUntil, nowMs, views: sensorState.views, present: sensorsPresent }),
+    ),
     quiet,
     pcQuietWindow,
     nowMs,

@@ -7,7 +7,7 @@
  * attempted while the app is in the background — the owner gets a notice and the agent `needs_foreground`.
  * Message text, URLs and positions are passed through, never logged.
  */
-import { ackFrame, done, fail, parsePhoneCmd, resultFrame, type PhoneCmd, type PhoneResult, type PhoneToolName } from './protocol';
+import { TOOL_SENSOR, ackFrame, done, fail, parsePhoneCmd, resultFrame, type PhoneCmd, type PhoneResult, type PhoneToolName } from './protocol';
 import type { PromptAnswer, PromptSpec } from './prompts';
 
 export type SpeakOutcome = { state: 'done' } | { state: 'failed' | 'unavailable' | 'timeout'; error?: string };
@@ -28,8 +28,15 @@ export interface PhoneToolDeps {
   prompt(spec: PromptSpec): Promise<PromptAnswer>;
   speak(text: string, language: string, ttlMs: number): Promise<SpeakOutcome>;
   setTimer(seconds: number, label: string): 'ok' | 'unavailable' | 'failed';
+  setAlarm(hour: number, minute: number, label: string): 'ok' | 'unavailable' | 'failed';
+  openCalendarEvent(title: string, startMs: number, endMs: number, location: string, description: string): 'ok' | 'unavailable' | 'failed';
   openUrl(url: string): Promise<boolean>;
   locate(ttlMs: number): Promise<LocateOutcome>;
+  /**
+   * The owner's sensor switch for a tool that has one (MATE-A4): `geo` and `calendar` are off until the owner turns them on
+   * in the Mate panel, and off again on «Пауза». Fail closed: the saved flags not read yet is a refusal too.
+   */
+  sensorGate(id: 'geo' | 'calendar'): { allowed: boolean; reason: string };
 }
 
 export type Send = (frame: Record<string, unknown>) => boolean;
@@ -62,6 +69,11 @@ export class PhoneToolRunner {
     const d = this.deps;
     if (!d.enabled()) return fail('denied', 'Владелец выключил команды агента для телефона.');
     if (!d.available().has(cmd.tool)) return fail('unavailable', 'Эта сборка приложения не умеет такую команду.');
+    const sensor = TOOL_SENSOR[cmd.tool];
+    if (sensor) {
+      const g = d.sensorGate(sensor);
+      if (!g.allowed) return fail('denied', g.reason);
+    }
     const deadline = d.now() + cmd.ttlMs;
     const left = () => Math.max(1000, deadline - d.now());
     switch (cmd.tool) {
@@ -73,6 +85,10 @@ export class PhoneToolRunner {
         return this.speak(cmd, left);
       case 'timer':
         return this.timer(cmd);
+      case 'alarm':
+        return this.alarm(cmd);
+      case 'event':
+        return this.event(cmd);
       case 'open_url':
         return this.openUrl(cmd, left);
       case 'location':
@@ -135,6 +151,44 @@ export class PhoneToolRunner {
         return fail('unavailable', 'На телефоне нет приложения «Часы», которое умеет таймеры.');
       default:
         return fail('failed', 'Не удалось запустить таймер.');
+    }
+  }
+
+  private alarm(cmd: PhoneCmd): PhoneResult {
+    const hour = typeof cmd.args.hour === 'number' ? Math.round(cmd.args.hour) : -1;
+    const minute = typeof cmd.args.minute === 'number' ? Math.round(cmd.args.minute) : -1;
+    const label = str(cmd.args.label);
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return fail('failed', 'время будильника вне 00:00…23:59');
+    const at = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    if (!this.deps.appActive()) {
+      return this.needsScreen(cmd, `Агент просит будильник на ${at}${label ? ` («${label}»)` : ''}. Откройте приложение — часы запускаются только с экрана.`);
+    }
+    switch (this.deps.setAlarm(hour, minute, label)) {
+      case 'ok':
+        return done({ time: at, label });
+      case 'unavailable':
+        return fail('unavailable', 'На телефоне нет приложения «Часы», которое умеет будильники.');
+      default:
+        return fail('failed', 'Не удалось поставить будильник.');
+    }
+  }
+
+  /** A calendar draft: the editor opens for the owner, who saves it (or not). No calendar permission is used. */
+  private event(cmd: PhoneCmd): PhoneResult {
+    const a = cmd.args;
+    const title = str(a.title).trim();
+    const startMs = typeof a.startMs === 'number' && Number.isFinite(a.startMs) ? Math.round(a.startMs) : 0;
+    const endMs = typeof a.endMs === 'number' && Number.isFinite(a.endMs) ? Math.round(a.endMs) : 0;
+    if (!title) return fail('failed', 'у события нет названия');
+    if (startMs <= 0 || endMs <= startMs) return fail('failed', 'время события задано неверно');
+    if (!this.deps.appActive()) return this.needsScreen(cmd, `Агент хочет добавить событие «${title}». Откройте приложение, чтобы проверить и сохранить его.`);
+    switch (this.deps.openCalendarEvent(title, startMs, endMs, str(a.location), str(a.description))) {
+      case 'ok':
+        return done({ opened: true, note: 'the owner reviews and saves the event themselves' });
+      case 'unavailable':
+        return fail('unavailable', 'На телефоне нет календаря, который принимает события.');
+      default:
+        return fail('failed', 'Не удалось открыть календарь.');
     }
   }
 

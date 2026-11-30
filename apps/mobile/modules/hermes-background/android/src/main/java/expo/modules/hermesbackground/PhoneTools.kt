@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
@@ -46,6 +47,62 @@ object PhoneTools {
       .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     if (label.isNotBlank()) intent.putExtra(AlarmClock.EXTRA_MESSAGE, label)
+    return try {
+      context.startActivity(intent)
+      "ok"
+    } catch (e: android.content.ActivityNotFoundException) {
+      "unavailable"
+    } catch (e: Exception) {
+      "failed"
+    }
+  }
+
+  // ── alarm and calendar (MATE-A4) ─────────────────────────────────────────
+
+  /**
+   * Sets an alarm through the system clock (no UI), same rules and answers as [setTimer]. `hour` 0..23 and `minute`
+   * 0..59, anything else is `failed` without starting anything.
+   */
+  fun setAlarm(context: Context, hour: Int, minute: Int, label: String): String {
+    if (hour !in 0..23 || minute !in 0..59) return "failed"
+    val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+      .putExtra(AlarmClock.EXTRA_HOUR, hour)
+      .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+      .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (label.isNotBlank()) intent.putExtra(AlarmClock.EXTRA_MESSAGE, label)
+    return try {
+      context.startActivity(intent)
+      "ok"
+    } catch (e: android.content.ActivityNotFoundException) {
+      "unavailable"
+    } catch (e: Exception) {
+      "failed"
+    }
+  }
+
+  /**
+   * Opens the calendar's editor with the event filled in (the owner presses save). This is an intent, not the
+   * calendar provider: no READ_CALENDAR / WRITE_CALENDAR permission is requested or declared, and nothing is read.
+   * Blank strings are left out; an end that is not after the start is left out too (the calendar picks its default).
+   */
+  fun insertCalendarEvent(
+    context: Context,
+    title: String,
+    startMs: Long,
+    endMs: Long,
+    location: String,
+    description: String,
+  ): String {
+    if (startMs <= 0L) return "failed"
+    val intent = Intent(Intent.ACTION_INSERT)
+      .setData(CalendarContract.Events.CONTENT_URI)
+      .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMs)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (endMs > startMs) intent.putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs)
+    if (title.isNotBlank()) intent.putExtra(CalendarContract.Events.TITLE, title)
+    if (location.isNotBlank()) intent.putExtra(CalendarContract.Events.EVENT_LOCATION, location)
+    if (description.isNotBlank()) intent.putExtra(CalendarContract.Events.DESCRIPTION, description)
     return try {
       context.startActivity(intent)
       "ok"

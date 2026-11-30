@@ -45,12 +45,15 @@ export function availableTools(): Set<PhoneToolName> {
   if (!HermesBackground.phoneTimerAvailable) out.delete('timer');
   if (!HermesBackground.phoneSpeakAvailable) out.delete('speak');
   if (!HermesBackground.phoneLocationAvailable) out.delete('location');
+  if (!HermesBackground.phoneAlarmAvailable) out.delete('alarm');
+  if (!HermesBackground.phoneCalendarAvailable) out.delete('event');
   return out;
 }
 
-export function deviceDeps(prompts: PromptStore, enabled: () => boolean): PhoneToolDeps {
+export function deviceDeps(prompts: PromptStore, enabled: () => boolean, sensorGate: PhoneToolDeps['sensorGate']): PhoneToolDeps {
   return {
     enabled,
+    sensorGate,
     appActive: () => AppState.currentState === 'active',
     now: () => Date.now(),
     available: availableTools,
@@ -67,6 +70,8 @@ export function deviceDeps(prompts: PromptStore, enabled: () => boolean): PhoneT
       return r.state === 'done' ? { state: 'done' } : { state: r.state, error: r.error };
     },
     setTimer: (seconds, label) => HermesBackground.phoneTimer(seconds, label),
+    setAlarm: (hour, minute, label) => HermesBackground.phoneAlarm(hour, minute, label),
+    openCalendarEvent: (title, startMs, endMs, location, description) => HermesBackground.phoneCalendarEvent(title, startMs, endMs, location, description),
     openUrl: (url) => Linking.openURL(url).then(() => true, () => false),
     async locate(ttlMs): Promise<LocateOutcome> {
       // The owner already said yes to THIS request; Android's own permission is the second, one-time gate.

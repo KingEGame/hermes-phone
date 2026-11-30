@@ -90,6 +90,8 @@ export const NODE_EVENT_KINDS = [
   'clock_skew',
   // 1.1
   'sensor_blocked',
+  // MATE-A4: the phone was picked up (Mate §5 `fact.node.event {kind:"picked_up"}`); no other field.
+  'picked_up',
   'audio_gate_noisy',
   'audio_dropped',
   'thermal_pause',
@@ -128,10 +130,12 @@ export const MIC_CAPABILITY = 'mic';
 export const SPEAKER_CAPABILITY = 'speaker';
 /** `camera` is declared only by a build that has the native presence camera (MP-N17); the gateway answers NOT_ENABLED until consent.camera is on. */
 export const CAMERA_CAPABILITY = 'camera';
+/** `sensors` (MATE-A4) is declared only by a build with the native motion/light/notification/usage parts; NOT_ENABLED until `consent.sensors` is on. */
+export const SENSORS_CAPABILITY = 'sensors';
 
 // ── Presence (protocol 1.1, MP-N17): `fact.presence.node`, a LIVE event (voice spec §5.2) ─────────────
 /** Topics that travel as `live: true` events: no `seq`, no outbox, no ack, latest wins. */
-export const LIVE_TOPICS = ['fact.presence.node', 'fact.voice.level'] as const;
+export const LIVE_TOPICS = ['fact.presence.node', 'fact.voice.level', 'fact.sensor.node'] as const;
 /** A live frame's payload is numbers and labels, never pixels: at most this many bytes. */
 export const LIVE_PAYLOAD_MAX = 512;
 export const PRESENCE_POSTURES = ['upright', 'leaning', 'hunched'] as const;
@@ -293,6 +297,7 @@ export type NodeEventPayload =
   | { kind: 'config_rejected'; keys: string[] }
   | { kind: 'clock_skew'; skew_ms: number }
   | { kind: 'sensor_blocked'; sensor: (typeof SENSOR_NAMES)[number]; reason: string }
+  | { kind: 'picked_up' }
   | { kind: 'audio_dropped'; ms: number }
   | { kind: 'audio_gate_noisy'; gate_duty_10m?: number; threshold?: number }
   /** The presence camera paused for heat (voice spec §5.1): the battery temperature that did it, when known. */
@@ -327,7 +332,7 @@ export interface GwHello {
   config_version: number;
   limits: { max_frame: number };
   /** 1.1: what the gateway can take (voice spec §2.8). A newer node sends no frame an older gateway rejects. */
-  features?: { audio?: number; tts?: number; presence?: number };
+  features?: { audio?: number; tts?: number; presence?: number; sensors?: number };
 }
 
 export interface ConfigFrame {
@@ -638,7 +643,7 @@ function checkGwHello(f: Obj): void {
   int(f, 'config_version', { lo: 0 });
   int(obj(f, 'limits')!, 'max_frame', { lo: 1, where: 'limits.' });
   const features = obj(f, 'features', { required: false });
-  if (features) for (const k of ['audio', 'tts', 'presence']) int(features, k, { lo: 0, required: false, where: 'features.' });
+  if (features) for (const k of ['audio', 'tts', 'presence', 'sensors']) int(features, k, { lo: 0, required: false, where: 'features.' });
 }
 
 function checkConfig(f: Obj): void {
@@ -782,6 +787,9 @@ function checkEventKind(p: Obj): void {
     const sensor = str(p, 'sensor', { max: 16, where: w })!;
     if (!(SENSOR_NAMES as readonly string[]).includes(sensor)) fail('payload.sensor: not one of ' + SENSOR_NAMES.join(','));
     str(p, 'reason', { max: 64, min: 0, where: w });
+  } else if (kind === 'picked_up') {
+    // The event is the fact itself: no field may ride along (not a position, not a reading).
+    for (const k of Object.keys(p)) if (k !== 'kind') fail(`payload.${k}: a picked_up event has no other field`);
   } else if (kind === 'audio_dropped') {
     int(p, 'ms', { lo: 0, where: w });
   } else if (kind === 'audio_gate_noisy') {
@@ -896,6 +904,48 @@ function checkPresence(p: Obj): void {
   }
 }
 
+const SENSORS_KEYS = ['motion', 'light', 'notif', 'usage'] as const;
+
+/** `fact.sensor.node`: a closed list of keys at every level, so a field that could carry content can never be added by accident. */
+function checkSensors(p: Obj): void {
+  const only = (o: Obj, keys: readonly string[], w: string) => {
+    for (const k of Object.keys(o)) if (!keys.includes(k)) fail(`${w}${k}: not a sensors field`);
+  };
+  only(p, SENSORS_KEYS, 'payload.');
+  const motion = obj(p, 'motion', { required: false, where: 'payload.' });
+  if (motion) {
+    only(motion, ['state'], 'payload.motion.');
+    const st = str(motion, 'state', { max: 8, where: 'payload.motion.' })!;
+    if (!(SENSOR_MOTION_STATES as readonly string[]).includes(st)) fail('payload.motion.state: not one of ' + SENSOR_MOTION_STATES.join(','));
+  }
+  const light = obj(p, 'light', { required: false, where: 'payload.' });
+  if (light) {
+    only(light, ['bucket', 'lux'], 'payload.light.');
+    const b = str(light, 'bucket', { max: 8, where: 'payload.light.' })!;
+    if (!(SENSOR_LIGHT_BUCKETS as readonly string[]).includes(b)) fail('payload.light.bucket: not one of ' + SENSOR_LIGHT_BUCKETS.join(','));
+    int(light, 'lux', { lo: 0, hi: 200_000, where: 'payload.light.' });
+  }
+  const notif = obj(p, 'notif', { required: false, where: 'payload.' });
+  if (notif) {
+    only(notif, ['total', 'apps'], 'payload.notif.');
+    int(notif, 'total', { lo: 0, hi: 9999, where: 'payload.notif.' });
+    for (const a of list(notif, 'apps', SENSOR_NOTIF_APPS_MAX, { where: 'payload.notif.' })!) {
+      if (!isObj(a)) fail('payload.notif.apps: items must be objects');
+      only(a, ['app', 'n'], 'payload.notif.apps.');
+      str(a, 'app', { max: SENSOR_APP_LABEL_MAX, min: 1, where: 'payload.notif.apps.' });
+      int(a, 'n', { lo: 1, hi: 9999, where: 'payload.notif.apps.' });
+    }
+  }
+  const usage = obj(p, 'usage', { required: false, where: 'payload.' });
+  if (usage) {
+    only(usage, ['window_min', 'screen_on_min', 'switches', 'longest_focus_min'], 'payload.usage.');
+    int(usage, 'window_min', { lo: 1, hi: 180, where: 'payload.usage.' });
+    int(usage, 'screen_on_min', { lo: 0, hi: 180, where: 'payload.usage.' });
+    int(usage, 'switches', { lo: 0, hi: 9999, where: 'payload.usage.' });
+    int(usage, 'longest_focus_min', { lo: 0, hi: 180, where: 'payload.usage.' });
+  }
+}
+
 const PAYLOAD_CHECKS: Record<string, (p: Obj) => void> = {
   'cmd.body.express': checkExpress,
   'cmd.pet.speak': checkPetSpeak,
@@ -904,6 +954,7 @@ const PAYLOAD_CHECKS: Record<string, (p: Obj) => void> = {
   'fact.owner.answer': checkAnswer,
   'fact.node.status': checkStatus,
   'fact.presence.node': checkPresence,
+  'fact.sensor.node': checkSensors,
 };
 
 function checkEvent(f: Obj, direction?: Direction): void {
@@ -1030,6 +1081,33 @@ export type PresencePayload = {
 /** A live presence frame: no `seq`, no outbox, no ack; the latest one wins. */
 export function presenceLiveFrame(id: string, ts: number, payload: PresencePayload): EventFrame<PresencePayload> {
   return { type: 'event', topic: PRESENCE_TOPIC, id, ts, live: true, payload };
+}
+
+// ── Sensors (MATE-A4): `fact.sensor.node`, a LIVE event — labels and counts, never content ────────────────────
+export const SENSORS_TOPIC = 'fact.sensor.node';
+export const SENSOR_MOTION_STATES = ['still', 'held', 'moving'] as const;
+export const SENSOR_LIGHT_BUCKETS = ['dark', 'dim', 'normal', 'bright'] as const;
+/** At most this many apps in a notification summary, each label at most this many characters. */
+export const SENSOR_NOTIF_APPS_MAX = 5;
+export const SENSOR_APP_LABEL_MAX = 24;
+
+/**
+ * The payload of `fact.sensor.node`. Every field is optional (a sensor that is off or has no reading is absent, so the PC
+ * never keeps a value the owner has withdrawn). There is NO field that can hold text, a title, a package name, an app
+ * name in the usage numbers, a position or a pixel: `checkSensors` rejects any key outside this list.
+ */
+export type SensorsPayload = {
+  motion?: { state: (typeof SENSOR_MOTION_STATES)[number] };
+  light?: { bucket: (typeof SENSOR_LIGHT_BUCKETS)[number]; lux: number };
+  /** Other apps' notifications: a count and the posting app's display name, nothing else. */
+  notif?: { total: number; apps: Array<{ app: string; n: number }> };
+  /** Aggregates of the last `window_min` minutes. */
+  usage?: { window_min: number; screen_on_min: number; switches: number; longest_focus_min: number };
+};
+
+/** A live sensors frame: no `seq`, no outbox, no ack; the latest one wins. */
+export function sensorsLiveFrame(id: string, ts: number, payload: SensorsPayload): EventFrame<SensorsPayload> {
+  return { type: 'event', topic: SENSORS_TOPIC, id, ts, live: true, payload };
 }
 
 export interface HelloInfo {

@@ -18,6 +18,7 @@ Spec: Mate repo `docs/superpowers/specs/2026-11-21-mate-node-protocol.md` (§2�
 | `presence-golden/` | the PC's posture-geometry golden vectors (`presence_geometry.json`), written by the Mate script `scripts/presence_export_for_node.py` |
 | `view.ts` | pure helpers for Settings and the in-app cards |
 | `onboarding.ts`, `permissions.device.ts` | the first-run wizard (MATE-A2): steps, permission rows, the phone's own consent (`node_consent_mic\|camera`, only ever restricts the PC's `consent.*` via `withLocalConsent`), entry rules; and the Android permission calls |
+| `sensors/` | the other phone sensors (MATE-A4): `gate.ts` (consent flags, fail closed; may a sensor run / report), `motion.ts`, `light.ts`, `data.ts` (notification tally, usage, the `fact.sensor.node` payload + throttle), `controller.ts` (WHEN each runs), `prefs.ts`/`live.ts` (the store), `rows.ts`, `SensorSwitchesCard.tsx`, `device.ts` — see "Sensors" below |
 | `socket.ts` | native OkHttp socket (bundled root CA) that hands the close CODE to the channel |
 | `NodeProvider.tsx`, `NodeNotifyHost.tsx`, `NodeSettingsCard.tsx` | React wiring, cards, the Settings «Mate node» card |
 | `fixtures/` | copy of the Mate repo's `tests/fixtures/node_protocol/` + `check-fixtures.ts` |
@@ -133,6 +134,26 @@ encode or send one (acceptance P3, below).
 * **P3 static check:** `npm run check:presence-privacy` (also run by `npm test`, `presence.privacy.test.ts`): no `ImageCapture`,
   `takePicture`, `Bitmap.compress`, `MediaStore`, `FileOutputStream`, file writers, encoders, preview surfaces or media modules in
   the presence files; the only visible Kotlin types are `PresenceLabels` (booleans, numbers, short strings) and the service.
+
+## Sensors (MATE-A4)
+
+Six switches on the Mate panel («Датчики телефона»), each the owner's own consent for ONE sensor; spec section «M2 / MATE-A4».
+
+| id | what | where it is decided | what leaves the phone |
+|----|------|---------------------|-----------------------|
+| `motion` | accelerometer → лежит / в руках / движется, «взял в руки» | `sensors/motion.ts` (labels), `controller.ts` (when) | the label; event `picked_up` (≤ 1 / 10 s) |
+| `light` | light sensor → тёмно / сумерки / светло / очень светло | `sensors/light.ts`; the desk's level via `liveDesk.setAmbient` | bucket + lux |
+| `geo` | coarse position, only for the agent's `phone_location` | `phoneTools/runner.ts` (+ the owner's tap on EVERY call) | nothing on its own |
+| `notifications` | other apps' notifications (NotificationListener) | native `NodeNotifications.kt` → `data.ts` `NotifTally` | total + ≤ 5 app labels; never a title, text, package |
+| `calendar` | `phone_timer` / `phone_alarm` / `phone_event` (intents; no calendar permission) | `phoneTools/runner.ts` | nothing |
+| `usage` | UsageStats → minutes of screen, switches, longest focus | native `NodeUsage.kt` | four numbers, no app names |
+
+* **Gate** (`gate.ts`): a flag is on only when the stored value is `'1'`; flags not read yet, an unknown pause, «Пауза» → nothing runs and the tools answer `denied`. Quiet hours stop the four passive ones. `liveSensors` (`live.ts`) is the one store the provider, the panel and the agent's tools read.
+* **Two steps** for what goes to the PC: the owner's flag here AND `config.consent.sensors` from the PC AND a live link AND `gw.hello.features.sensors ≥ 1` (`mayReportToPc`). Motion and light also work for the phone alone (desk wake, face brightness) on the flag only. The PC's Mate gateway (today `features = audio, tts, presence`) hears nothing until it lists `sensors` — `channel.sendSensors` refuses, and so does the `picked_up` event.
+* **Frame** `fact.sensor.node` (live: no seq/outbox/ack, ≤ 512 B, `protocol.ts` `checkSensors` is a closed list at every level); `fact.node.status.sensors_on.sensors` is true only while something is being reported.
+* **When they run:** motion/light only while the app is on screen; the notification listener and usage polling only while they can be reported; the channel's rules (§6.2 — consent withdrawn, 65 s of silence, close codes) reach them through `controller.control()`. A refused start is one attempt per resume.
+* **System accesses:** notifications and usage stats are granted by the owner on Android's own pages (`openSensorAccessPage`); without them the indicator says «нужно разрешение Android».
+* **Not covered without a device:** `NodeSensors.kt` (SensorManager), the real `NotificationListenerService` binding, `UsageStatsManager.queryEvents`, the alarm/calendar intents — compiled and the pure cores JVM-tested, not run on a phone. Thresholds in `motion.ts` / `light.ts` are `[proposal]` numbers to tune on the Pixel 7.
 
 ```bash
 npm run check-fixtures        # MANIFEST.sha256 vs files (36), and vs the Mate repo (MATE_REPO=…) when reachable

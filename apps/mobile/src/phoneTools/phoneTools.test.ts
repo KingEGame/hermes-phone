@@ -20,6 +20,12 @@ interface Fake {
   answers: PromptAnswer[]; // what the owner will tap, in order
   calls: string[];
   timer: 'ok' | 'unavailable' | 'failed';
+  alarm: 'ok' | 'unavailable' | 'failed';
+  event: 'ok' | 'unavailable' | 'failed';
+  /** The owner's sensor switches: both on by default in the fake, so the older tests keep their meaning. */
+  sensors: { geo: boolean; calendar: boolean; why: string };
+  /** Which sensor switches the runner looked at, in order. */
+  gates: string[];
   speak: SpeakOutcome;
   url: boolean;
   locate: LocateOutcome;
@@ -28,13 +34,19 @@ interface Fake {
 function fake(over: Partial<Fake> = {}): Fake {
   const f: Fake = {
     state: { enabled: true, active: true, clock: 1_000_000, available: new Set(PHONE_TOOL_NAMES) },
-    notes: [], prompts: [], answers: [], calls: [], timer: 'ok', speak: { state: 'done' }, url: true,
+    notes: [], prompts: [], answers: [], calls: [], timer: 'ok', alarm: 'ok', event: 'ok',
+    sensors: { geo: true, calendar: true, why: '' }, gates: [],
+    speak: { state: 'done' }, url: true,
     locate: { state: 'done', latitude: 55.75, longitude: 37.62, accuracyM: 1800, atMs: 1_700_000_000_000 },
     deps: undefined as unknown as PhoneToolDeps,
     ...over,
   };
   f.deps = {
     enabled: () => f.state.enabled,
+    sensorGate: (id) => {
+      f.gates.push(id);
+      return f.sensors[id] ? { allowed: true, reason: '' } : { allowed: false, reason: f.sensors.why || `off:${id}` };
+    },
     appActive: () => f.state.active,
     now: () => f.state.clock,
     available: () => f.state.available,
@@ -53,6 +65,14 @@ function fake(over: Partial<Fake> = {}): Fake {
     setTimer: (s, l) => {
       f.calls.push(`timer:${s}:${l}`);
       return f.timer;
+    },
+    setAlarm: (h, m, l) => {
+      f.calls.push(`alarm:${h}:${m}:${l}`);
+      return f.alarm;
+    },
+    openCalendarEvent: (title, s, e, loc, desc) => {
+      f.calls.push(`event:${title}:${s}:${e}:${loc}:${desc}`);
+      return f.event;
     },
     openUrl: async (u) => {
       f.calls.push(`open:${u}`);
@@ -331,6 +351,109 @@ describe('location: the owner confirms EVERY time', () => {
     const f = fake({ answers: [{ type: 'no' }] });
     const out = await run(f, cmd('location', {}));
     assert.doesNotMatch(JSON.stringify(out), /55\.75|37\.62/);
+  });
+});
+
+describe('sensor switches (MATE-A4): geo and calendar fail closed', () => {
+  it('geo off → location is denied BEFORE any prompt and nothing is read', async () => {
+    const f = fake({ sensors: { geo: false, calendar: true, why: 'геолокация выключена' }, answers: [{ type: 'yes' }] });
+    const r = resultOf(await run(f, cmd('location', { reason: 'погода' })));
+    assert.deepEqual([r.ok, r.status, r.error], [false, 'denied', 'геолокация выключена']);
+    assert.deepEqual([f.prompts.length, f.calls.length], [0, 0], 'no confirmation shown, no fix read');
+    assert.deepEqual(f.gates, ['geo']);
+  });
+
+  it('geo on keeps the owner\'s tap on EVERY call (the flag is permission to ask, not consent to read)', async () => {
+    const f = fake({ answers: [{ type: 'no' }] });
+    const r = resultOf(await run(f, cmd('location', {})));
+    assert.equal(r.status, 'denied');
+    assert.equal(f.prompts.length, 1);
+    assert.deepEqual(f.calls, []);
+  });
+
+  it('calendar off → timer, alarm and event are denied and the clock/calendar are never touched', async () => {
+    for (const [tool, args] of [
+      ['timer', { seconds: 60 }],
+      ['alarm', { hour: 7, minute: 30 }],
+      ['event', { title: 'Врач', startMs: 1_000, endMs: 2_000 }],
+    ] as Array<[PhoneToolName, Record<string, unknown>]>) {
+      const f = fake({ sensors: { geo: true, calendar: false, why: 'календарь выключен' } });
+      const r = resultOf(await run(f, cmd(tool, args)));
+      assert.deepEqual([r.ok, r.status], [false, 'denied'], tool);
+      assert.deepEqual(f.calls, [], tool);
+      assert.deepEqual(f.gates, ['calendar'], tool);
+    }
+  });
+
+  it('notify / ask / speak / open_url do not ask the sensor switches', async () => {
+    const f = fake({ sensors: { geo: false, calendar: false, why: 'off' }, answers: [{ type: 'choice', value: 'a' }] });
+    await run(f, cmd('notify', { text: 'x' }));
+    await run(f, cmd('ask', { question: 'q', options: ['a'] }, 'c2'));
+    await run(f, cmd('speak', { text: 'x' }, 'c3'));
+    assert.deepEqual(f.gates, []);
+  });
+
+  it('the master switch still wins: off → denied before the sensor switch is read', async () => {
+    const f = fake();
+    f.state.enabled = false;
+    await run(f, cmd('location', {}));
+    assert.deepEqual(f.gates, []);
+  });
+});
+
+describe('alarm', () => {
+  it('sets the alarm through the system clock with hour, minute and label', async () => {
+    const f = fake();
+    const r = resultOf(await run(f, cmd('alarm', { hour: 7, minute: 5, label: 'подъём' })));
+    assert.deepEqual(f.calls, ['alarm:7:5:подъём']);
+    assert.deepEqual(r.result, { time: '07:05', label: 'подъём' });
+  });
+
+  it('app in the background → notice + needs_foreground, the clock is not touched', async () => {
+    const f = fake();
+    f.state.active = false;
+    const r = resultOf(await run(f, cmd('alarm', { hour: 6, minute: 0 })));
+    assert.equal(r.status, 'needs_foreground');
+    assert.deepEqual(f.calls, []);
+    assert.match(f.notes[0].text, /06:00/);
+  });
+
+  it('a silly time never reaches the clock; no clock app / a refusal map through', async () => {
+    const f = fake();
+    for (const a of [{ hour: 24, minute: 0 }, { hour: -1, minute: 0 }, { hour: 7, minute: 60 }, {}, { hour: '7', minute: '0' }]) {
+      assert.equal(resultOf(await run(f, cmd('alarm', a, `a${JSON.stringify(a)}`))).status, 'failed', JSON.stringify(a));
+    }
+    assert.deepEqual(f.calls, []);
+    assert.equal(resultOf(await run(fake({ alarm: 'unavailable' }), cmd('alarm', { hour: 7, minute: 0 }))).status, 'unavailable');
+    assert.equal(resultOf(await run(fake({ alarm: 'failed' }), cmd('alarm', { hour: 7, minute: 0 }))).status, 'failed');
+  });
+});
+
+describe('event: a calendar draft the owner saves', () => {
+  const ok = { title: 'Врач', startMs: 1_800_000_000_000, endMs: 1_800_003_600_000, location: 'Клиника', description: 'взять полис' };
+
+  it('opens the editor with the draft', async () => {
+    const f = fake();
+    const r = resultOf(await run(f, cmd('event', ok)));
+    assert.deepEqual(f.calls, [`event:Врач:${ok.startMs}:${ok.endMs}:Клиника:взять полис`]);
+    assert.equal(r.ok, true);
+    assert.match(String((r.result as { note: string }).note), /owner/);
+  });
+
+  it('no title / end not after start / not numbers → failed, the calendar is not opened', async () => {
+    const f = fake();
+    for (const a of [{ ...ok, title: '  ' }, { ...ok, endMs: ok.startMs }, { ...ok, startMs: 'x' }, { ...ok, startMs: 0 }, {}]) {
+      assert.equal(resultOf(await run(f, cmd('event', a, `e${JSON.stringify(a)}`))).status, 'failed', JSON.stringify(a));
+    }
+    assert.deepEqual(f.calls, []);
+  });
+
+  it('background → notice, needs_foreground; no calendar → unavailable', async () => {
+    const f = fake();
+    f.state.active = false;
+    assert.equal(resultOf(await run(f, cmd('event', ok))).status, 'needs_foreground');
+    assert.match(f.notes[0].text, /Врач/);
+    assert.equal(resultOf(await run(fake({ event: 'unavailable' }), cmd('event', ok))).status, 'unavailable');
   });
 });
 

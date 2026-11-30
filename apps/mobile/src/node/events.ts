@@ -69,7 +69,7 @@ export interface LinkInfo {
   rttMs: number | null;
   configVersion: number;
   /** `gw.hello.features` of the live session (voice spec §2.8). Absent on an older gateway: no `audio.*` is sent then. */
-  features?: { audio?: number; tts?: number; presence?: number };
+  features?: { audio?: number; tts?: number; presence?: number; sensors?: number };
 }
 
 export interface ConfigEvent {

@@ -1,8 +1,14 @@
 # src/phoneTools — the PC agent's tools for this phone (MATE-A3)
 
-The agent on the PC calls `phone_notify` · `phone_ask` · `phone_speak` · `phone_timer` · `phone_open_url` ·
-`phone_location`; this phone does it. Server half: `server/phone_bridge/phone_tools.py` (its docstring has the
+The agent on the PC calls `phone_notify` · `phone_ask` · `phone_speak` · `phone_timer` · `phone_alarm` · `phone_event` ·
+`phone_open_url` · `phone_location`; this phone does it. Server half: `server/phone_bridge/phone_tools.py` (its docstring has the
 architecture). Spec: `docs/superpowers/specs/2026-11-29-phone-mate-in-app-design.md` (M2).
+
+MATE-A4 added `alarm` (`{hour, minute, label}` on the phone; the agent passes `time: "HH:MM"`) and `event` (a calendar DRAFT:
+the editor opens with title/start/end filled in, the owner saves it; the agent passes ISO-8601, the server turns it into epoch
+ms; no calendar permission), and put `location` (`geo`) and `timer`/`alarm`/`event` (`calendar`) behind the owner's sensor
+switches in the Mate panel: switch off, flags unread, «Пауза» → `denied` before any prompt is shown or anything is read
+(`runner.ts`, `TOOL_SENSOR`). The per-call tap on `location` and `open_url` stays.
 
 ## Transport: the bridge socket, not the Mate node socket
 

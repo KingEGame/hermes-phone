@@ -30,6 +30,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 from urllib.parse import urlsplit
@@ -142,6 +143,70 @@ def _location(args: dict[str, Any]) -> dict[str, Any]:
     return {"reason": _text(args, "reason", required=False, limit=120)}
 
 
+def _alarm(args: dict[str, Any]) -> dict[str, Any]:
+    """``time`` as «HH:MM» (24 h) or ``hour`` + ``minute`` numbers → ``{hour, minute, label}``."""
+    raw = args.get("time")
+    if raw is not None:
+        if not isinstance(raw, str) or len(raw.strip()) not in (4, 5) or raw.strip().count(":") != 1:
+            raise ToolArgError("time must look like 07:30 (24-hour clock)")
+        h_text, m_text = raw.strip().split(":")
+        if not (h_text.isdigit() and m_text.isdigit() and len(m_text) == 2):
+            raise ToolArgError("time must look like 07:30 (24-hour clock)")
+        hour, minute = int(h_text), int(m_text)
+    else:
+        h, m = _number(args, "hour"), _number(args, "minute")
+        if h is None:
+            raise ToolArgError("give time as HH:MM, or hour and minute")
+        if h != int(h) or (m is not None and m != int(m)):
+            raise ToolArgError("hour and minute must be whole numbers")
+        hour, minute = int(h), int(m or 0)
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ToolArgError("an alarm time is 00:00 to 23:59")
+    return {"hour": hour, "minute": minute, "label": _text(args, "label", required=False, limit=60)}
+
+
+def _when(args: dict[str, Any], key: str) -> Optional[int]:
+    """An ISO-8601 time → epoch milliseconds. A time without a zone is read in this PC's local time."""
+    raw = args.get(key)
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    if not isinstance(raw, str):
+        raise ToolArgError(f"{key} must be an ISO-8601 time such as 2026-12-01T15:30")
+    try:
+        moment = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise ToolArgError(f"{key} must be an ISO-8601 time such as 2026-12-01T15:30") from None
+    try:
+        ms = int(moment.timestamp() * 1000)
+    except (OverflowError, OSError, ValueError):
+        raise ToolArgError(f"{key} is out of range") from None
+    if ms < 946_684_800_000:      # before 2000-01-01: not a calendar date anyone means
+        raise ToolArgError(f"{key} is out of range")
+    return ms
+
+
+def _event(args: dict[str, Any]) -> dict[str, Any]:
+    """A calendar draft: ``title`` + ``start`` (+ ``end`` or ``duration_minutes``, default 60) → epoch milliseconds."""
+    title = _text(args, "title", required=True, limit=120)
+    start = _when(args, "start")
+    if start is None:
+        raise ToolArgError("start is required (ISO-8601, e.g. 2026-12-01T15:30)")
+    end = _when(args, "end")
+    minutes = _number(args, "duration_minutes")
+    if end is not None and minutes is not None:
+        raise ToolArgError("give end or duration_minutes, not both")
+    if end is None:
+        minutes = 60.0 if minutes is None else minutes
+        if not 1 <= minutes <= 24 * 60:
+            raise ToolArgError("duration_minutes is 1 to 1440")
+        end = start + int(round(minutes * 60_000))
+    if end <= start:
+        raise ToolArgError("the event must end after it starts")
+    return {"title": title, "startMs": start, "endMs": end,
+            "location": _text(args, "location", required=False, limit=200),
+            "description": _text(args, "description", required=False, limit=500)}
+
+
 # name → (normalizer, seconds the phone may take to answer; ``ask`` adds its own wait)
 _SPECS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], float]] = {
     "notify": (_notify, 10.0),
@@ -150,6 +215,8 @@ _SPECS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], float]] = {
     "timer": (_timer, 10.0),
     "open_url": (_open_url, 90.0),       # the owner confirms on the phone
     "location": (_location, 90.0),       # the owner confirms on the phone, then a fix
+    "alarm": (_alarm, 10.0),
+    "event": (_event, 10.0),             # opens the calendar editor; the owner saves it themselves
 }
 TOOLS = tuple(_SPECS)
 
@@ -418,7 +485,8 @@ SCHEMAS: dict[str, dict[str, Any]] = {
          "language": _S("Optional BCP-47 tag, e.g. ru-RU or en-US (default: the phone's language).")}, ["text"]),
     "phone_timer": _schema(
         "phone_timer",
-        "Set a countdown timer on the owner's phone (the system clock app). Works only while the Hermes Phone app is "
+        "Set a countdown timer on the owner's phone (the system clock app). Needs the owner's «Календарь и будильники» "
+        "switch; works only while the Hermes Phone app is "
         "on screen; otherwise returns needs_foreground and the owner gets a notice." + _RESULT_NOTE,
         {"minutes": {"type": "number", "description": "Length in minutes (may be fractional)."},
          "seconds": {"type": "integer", "description": "Length in seconds (added to minutes)."},
@@ -430,11 +498,31 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         {"url": _S("The http(s) link.")}, ["url"]),
     "phone_location": _schema(
         "phone_location",
-        "Get the phone's approximate (coarse) location. The phone asks the owner to confirm EVERY time; on denial "
-        "returns status denied — do not retry. Returns {latitude, longitude, accuracy_m, at}." + _RESULT_NOTE,
+        "Get the phone's approximate (coarse) location. The owner must have switched «Геолокация» on in the Mate panel, "
+        "and the phone asks them to confirm EVERY time; on denial returns status denied — do not retry. "
+        "Returns {latitude, longitude, accuracy_m, at}." + _RESULT_NOTE,
         {"reason": _S("Why you need it — shown to the owner in the confirmation (up to 120 characters).")}),
+    "phone_alarm": _schema(
+        "phone_alarm",
+        "Set an alarm on the owner's phone (the system clock app) for a time of day. Needs the owner's «Календарь и "
+        "будильники» switch; works only while the Hermes Phone app is on screen, otherwise returns needs_foreground."
+        + _RESULT_NOTE,
+        {"time": _S("Time of day, 24-hour «HH:MM», e.g. 07:30."),
+         "label": _S("What the alarm is for, up to 60 characters.")}, ["time"]),
+    "phone_event": _schema(
+        "phone_event",
+        "Open a calendar event DRAFT on the owner's phone (title, start, end already filled in); the owner reviews and "
+        "saves it themselves — you cannot read or change their calendar. Needs the owner's «Календарь и будильники» "
+        "switch and the app on screen (otherwise needs_foreground)." + _RESULT_NOTE,
+        {"title": _S("Event title, up to 120 characters."),
+         "start": _S("Start, ISO-8601, e.g. 2026-12-01T15:30 (no zone = this PC's local time)."),
+         "end": _S("End, ISO-8601. Give this OR duration_minutes."),
+         "duration_minutes": {"type": "number", "description": "Length in minutes, 1–1440 (default 60)."},
+         "location": _S("Place, up to 200 characters."),
+         "description": _S("Notes, up to 500 characters.")}, ["title", "start"]),
 }
-_EMOJI = {"notify": "📲", "ask": "❓", "speak": "🔊", "timer": "⏱️", "open_url": "🔗", "location": "📍"}
+_EMOJI = {"notify": "📲", "ask": "❓", "speak": "🔊", "timer": "⏱️", "open_url": "🔗", "location": "📍",
+          "alarm": "⏰", "event": "📅"}
 
 
 def _make_handler(tool: str, bridge_home: Callable[[], Path]):

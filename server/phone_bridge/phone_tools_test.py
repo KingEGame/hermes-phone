@@ -79,6 +79,42 @@ class ArgsTests(unittest.TestCase):
         with self.assertRaises(pt.ToolArgError):
             pt.normalize("speak", {"text": "x", "language": "ru RU; rm"})
 
+    def test_alarm_time_forms(self):
+        self.assertEqual(pt.normalize("alarm", {"time": "07:30", "label": "gym"}), {"hour": 7, "minute": 30, "label": "gym"})
+        self.assertEqual(pt.normalize("alarm", {"time": "7:05"})["hour"], 7)
+        self.assertEqual(pt.normalize("alarm", {"hour": 23, "minute": 59}), {"hour": 23, "minute": 59, "label": ""})
+        self.assertEqual(pt.normalize("alarm", {"hour": 6}), {"hour": 6, "minute": 0, "label": ""})
+        for bad in ({}, {"time": "24:00"}, {"time": "07:60"}, {"time": "7"}, {"time": "07:5"}, {"time": "ab:cd"},
+                    {"time": 730}, {"hour": 7.5}, {"hour": True}, {"hour": 25}, {"hour": 7, "minute": -1},
+                    {"time": "07:30", "label": "x" * 61}):
+            with self.assertRaises(pt.ToolArgError, msg=bad):
+                pt.normalize("alarm", bad)
+
+    def test_event_becomes_epoch_milliseconds(self):
+        e = pt.normalize("event", {"title": "Врач", "start": "2026-12-01T15:30:00+00:00", "end": "2026-12-01T16:15:00Z",
+                                   "location": "Клиника", "description": "взять полис"})
+        self.assertEqual(e["startMs"], 1796139000000)
+        self.assertEqual(e["endMs"] - e["startMs"], 45 * 60_000)
+        self.assertEqual((e["title"], e["location"], e["description"]), ("Врач", "Клиника", "взять полис"))
+        d = pt.normalize("event", {"title": "x", "start": "2026-12-01T15:30:00+00:00"})
+        self.assertEqual(d["endMs"] - d["startMs"], 60 * 60_000, "one hour by default")
+        d = pt.normalize("event", {"title": "x", "start": "2026-12-01T15:30:00+00:00", "duration_minutes": 90})
+        self.assertEqual(d["endMs"] - d["startMs"], 90 * 60_000)
+        naive = pt.normalize("event", {"title": "x", "start": "2026-12-01T15:30"})
+        self.assertEqual(naive["startMs"], int(__import__("datetime").datetime(2026, 12, 1, 15, 30).timestamp() * 1000),
+                         "a time without a zone is this PC's local time")
+
+    def test_event_refuses_nonsense(self):
+        ok = {"title": "x", "start": "2026-12-01T15:30:00+00:00"}
+        for bad in ({}, {"title": "x"}, {"start": ok["start"]}, {**ok, "title": "  "}, {**ok, "title": "x" * 121},
+                    {**ok, "start": "tomorrow"}, {**ok, "start": 1796139000}, {**ok, "start": "1999-12-31T23:00:00Z"},
+                    {**ok, "end": "2026-12-01T15:30:00+00:00"}, {**ok, "end": "2026-12-01T14:00:00+00:00"},
+                    {**ok, "end": "2026-12-01T16:00:00+00:00", "duration_minutes": 30},
+                    {**ok, "duration_minutes": 0}, {**ok, "duration_minutes": 1441}, {**ok, "duration_minutes": "5"},
+                    {**ok, "location": "x" * 201}, {**ok, "description": "x" * 501}):
+            with self.assertRaises(pt.ToolArgError, msg=bad):
+                pt.normalize("event", bad)
+
     def test_location_reason_optional(self):
         self.assertEqual(pt.normalize("location", None), {"reason": ""})
         with self.assertRaises(pt.ToolArgError):
@@ -265,7 +301,7 @@ class RuntimeTests(unittest.TestCase):
 
 
 class RegistrationTests(unittest.TestCase):
-    def test_six_async_tools_registered_with_a_health_check(self):
+    def test_all_async_tools_registered_with_a_health_check(self):
         calls = []
 
         class Ctx:
@@ -275,7 +311,7 @@ class RegistrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             names = pt.register_tools(Ctx(), lambda: Path(d))
             self.assertEqual(names, ["phone_notify", "phone_ask", "phone_speak", "phone_timer", "phone_open_url",
-                                     "phone_location"])
+                                     "phone_location", "phone_alarm", "phone_event"])
             for kw in calls:
                 self.assertTrue(kw["is_async"])
                 self.assertEqual(kw["toolset"], "phone")
@@ -294,6 +330,8 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(required["phone_notify"], {"text"})
         self.assertEqual(required["phone_ask"], {"question"})
         self.assertEqual(required["phone_open_url"], {"url"})
+        self.assertEqual(required["phone_alarm"], {"time"})
+        self.assertEqual(required["phone_event"], {"title", "start"})
         self.assertEqual(set(pt.SCHEMAS), {f"phone_{t}" for t in pt.TOOLS})
 
 

@@ -40,6 +40,7 @@ import {
   parseGatewayFrame,
   pingFrame,
   presenceLiveFrame,
+  sensorsLiveFrame,
   type AskCloseReason,
   type AskPayload,
   type ConfigFrame,
@@ -53,6 +54,7 @@ import {
   type PetSpeakPayload,
   type PongFrame,
   type PresencePayload,
+  type SensorsPayload,
   type TellPayload,
 } from './protocol';
 
@@ -348,6 +350,20 @@ export class NodeChannel {
     if ((this.features?.presence ?? 0) < 1) return false;
     this.liveSeq += 1;
     this.send(presenceLiveFrame(nodeLiveId(this.deps.outbox.installId(), this.liveSeq), this.clock.now(), payload));
+    return true;
+  }
+
+  /**
+   * One live sensors frame (MATE-A4): labels and counts of the sensors the owner allowed, no outbox, no ack, no replay,
+   * the latest wins. False when it cannot go out now: link not live, the gateway does not list `features.sensors`, or the
+   * PC's own consent for sensors is off (nothing is sent to a PC that has not said yes — not even to be dropped there).
+   */
+  sendSensors(payload: SensorsPayload): boolean {
+    if (this.kind !== 'live' || !this.sock || !this.handshaken) return false;
+    if ((this.features?.sensors ?? 0) < 1) return false;
+    if (this.getConfig().consent.sensors !== true) return false;
+    this.liveSeq += 1;
+    this.send(sensorsLiveFrame(nodeLiveId(this.deps.outbox.installId(), this.liveSeq), this.clock.now(), payload));
     return true;
   }
 

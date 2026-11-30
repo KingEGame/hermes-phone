@@ -9,6 +9,7 @@
 import { defaultNodeConfig } from '../node/configCache';
 import { nodeEvents, type NotifyEvent } from '../node/events';
 import type { NodeConfig } from '../node/protocol';
+import { ambientLevel, type LightBucket } from '../node/sensors/light';
 import { deskLevel, fpsCapForTemp, pixelDim, type DimReason } from './dim';
 import { isQuietAt, minutesOfDay } from './schedule';
 import { DeskScreen, type ScreenMode } from './screenMode';
@@ -40,6 +41,8 @@ export class LiveDesk {
   private readonly asks = new Map<string, number>();
   private speakingSince: number | null = null;
   private view: DeskView | null = null;
+  /** The room's light bucket from the phone's light sensor (MATE-A4), or null when that sensor is off. */
+  private ambient: LightBucket | null = null;
 
   getConfig(): NodeConfig {
     return this.config;
@@ -47,6 +50,11 @@ export class LiveDesk {
 
   setConfig(config: NodeConfig): void {
     this.config = config;
+  }
+
+  /** The light sensor's bucket (null = sensor off: the clock alone decides the level, as before). */
+  setAmbient(bucket: LightBucket | null): void {
+    this.ambient = bucket;
   }
 
   /** A touch, or an urgent tell: the screen is awake for a while. */
@@ -85,7 +93,7 @@ export class LiveDesk {
     const lvl = deskLevel(desk, quiet, input.tempC, charge.warn_temp_c);
     this.view = {
       mode,
-      level: mode === 'off' ? 0 : lvl.level,
+      level: mode === 'off' ? 0 : ambientLevel(lvl.level, desk.brightness_floor, this.ambient),
       reason: lvl.reason,
       pixel: pixelDim(input.expression, speakingForS),
       fpsCap: fpsCapForTemp(input.tempC, thermal.pause_heavy_above_c),

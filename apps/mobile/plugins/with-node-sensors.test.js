@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
 const plugin = require('./with-node-sensors.js');
-const { addNodeSensors, AUDIO_SERVICE, PRESENCE_SERVICE } = plugin;
+const { addNodeSensors, AUDIO_SERVICE, PRESENCE_SERVICE, NOTIF_SERVICE, USAGE_PERMISSION } = plugin;
 
 const manifest = (extra = {}) => ({
   manifest: {
@@ -98,5 +98,96 @@ describe('node sensors plugin', () => {
   it('is a real plugin: a function the app config can list', () => {
     assert.equal(typeof plugin, 'function');
     assert.equal(typeof addNodeSensors, 'function');
+  });
+});
+
+describe('MATE-A4: notification listener and usage stats', () => {
+  const all = { presence: true, notifications: true, usage: true };
+  const usagePerms = (m) => m.manifest['uses-permission'].filter((p) => p.$['android:name'] === USAGE_PERMISSION);
+
+  it('declares the listener with the bind permission, exported, and the one intent filter', () => {
+    const m = addNodeSensors(manifest(), all);
+    const s = svc(m, NOTIF_SERVICE);
+    assert.equal(NOTIF_SERVICE, 'expo.modules.hermesbackground.NodeNotificationListener');
+    assert.ok(s);
+    assert.equal(s.$['android:exported'], 'true');
+    assert.equal(s.$['android:permission'], 'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE');
+    assert.ok(s.$['android:label']);
+    assert.equal(s.$['android:foregroundServiceType'], undefined);
+    assert.equal(s['intent-filter'].length, 1);
+    assert.deepEqual(
+      s['intent-filter'][0].action.map((a) => a.$['android:name']),
+      ['android.service.notification.NotificationListenerService'],
+    );
+  });
+
+  it('declares PACKAGE_USAGE_STATS once with tools:ignore, and the tools namespace on the root', () => {
+    const m = addNodeSensors(manifest(), all);
+    const u = usagePerms(m);
+    assert.equal(u.length, 1);
+    assert.equal(u[0].$['tools:ignore'], 'ProtectedPermissions');
+    assert.equal(m.manifest.$['xmlns:tools'], 'http://schemas.android.com/tools');
+  });
+
+  it('keeps an existing root namespace declaration', () => {
+    const m = manifest();
+    m.manifest.$ = { 'xmlns:android': 'http://schemas.android.com/apk/res/android' };
+    addNodeSensors(m, all);
+    assert.equal(m.manifest.$['xmlns:android'], 'http://schemas.android.com/apk/res/android');
+    assert.equal(m.manifest.$['xmlns:tools'], 'http://schemas.android.com/tools');
+  });
+
+  it('is idempotent and replaces a stale listener or usage element instead of adding another', () => {
+    const m = manifest({ service: [{ $: { 'android:name': NOTIF_SERVICE, 'android:exported': 'false' } }] });
+    m.manifest['uses-permission'].push({ $: { 'android:name': USAGE_PERMISSION } });
+    addNodeSensors(m, all);
+    const once = JSON.stringify(m);
+    addNodeSensors(m, all);
+    assert.equal(JSON.stringify(m), once);
+    assert.equal(services(m).filter((s) => s.$['android:name'] === NOTIF_SERVICE).length, 1);
+    assert.equal(svc(m, NOTIF_SERVICE).$['android:exported'], 'true');
+    assert.equal(usagePerms(m).length, 1);
+    assert.equal(usagePerms(m)[0].$['tools:ignore'], 'ProtectedPermissions');
+  });
+
+  it('declares neither unless asked (the classes must exist first)', () => {
+    const m = addNodeSensors(manifest(), { presence: true });
+    assert.equal(svc(m, NOTIF_SERVICE), undefined);
+    assert.equal(usagePerms(m).length, 0);
+    assert.equal(m.manifest.$, undefined);
+  });
+
+  it('both classes are in the module now, so a prebuild declares them', () => {
+    assert.equal(plugin.notificationListenerExists(), true);
+    assert.equal(plugin.usageReaderExists(), true);
+  });
+
+  it('leaves the existing services and permissions as they were', () => {
+    const bridge = { $: { 'android:name': 'expo.modules.hermesbackground.HermesBridgeService', 'android:foregroundServiceType': 'remoteMessaging' } };
+    const m = addNodeSensors(manifest({ service: [bridge] }), all);
+    assert.equal(svc(m, bridge.$['android:name']), bridge);
+    assert.equal(svc(m, AUDIO_SERVICE).$['android:foregroundServiceType'], 'microphone');
+    assert.equal(svc(m, PRESENCE_SERVICE).$['android:foregroundServiceType'], 'camera');
+    assert.ok(perms(m).includes('android.permission.INTERNET'));
+    assert.ok(perms(m).includes('android.permission.RECORD_AUDIO'));
+  });
+
+  it("still no receiver and no boot action; the only intent filter is the listener's", () => {
+    const m = addNodeSensors(manifest(), all);
+    assert.equal(m.manifest.application[0].receiver, undefined);
+    assert.ok(!perms(m).includes('android.permission.RECEIVE_BOOT_COMPLETED'));
+    assert.ok(!JSON.stringify(m).includes('BOOT_COMPLETED'));
+    for (const s of services(m)) {
+      if (s.$['android:name'] !== NOTIF_SERVICE) assert.equal(s['intent-filter'], undefined);
+    }
+  });
+
+  it('requests no calendar and no location permission (the calendar is an intent)', () => {
+    const m = addNodeSensors(manifest(), all);
+    const p = perms(m);
+    for (const bad of ['READ_CALENDAR', 'WRITE_CALENDAR', 'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'ACCESS_BACKGROUND_LOCATION']) {
+      assert.ok(!p.includes(`android.permission.${bad}`), bad);
+    }
+    assert.ok(!/CALENDAR|LOCATION/.test(JSON.stringify(m)));
   });
 });
