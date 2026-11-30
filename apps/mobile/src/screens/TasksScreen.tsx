@@ -1,10 +1,13 @@
 /**
- * «Задачи» — the PC's kanban board (`GET /v1/kanban`), read-only.
+ * «Задачи» — the PC's kanban board (`GET /v1/kanban`), drawn like the Hermes Desktop board.
  *
- * One column per status, in the PC's own `COLUMN_ORDER`, straight from the dispatcher's store. The
- * phone never creates, moves or completes a card: tapping one opens its detail (title, last
- * summary, comment timeline) and nothing on this screen writes. Boards are switched with the chips
- * on top; the PC's active board is what opens first.
+ * One column per status, in the PC's own order, straight from the dispatcher's store: toned
+ * columns about 85 % of the screen wide that snap as you swipe, empty ones folded into rails,
+ * «В работе» split into lanes by profile, cards with the desktop's footer, and a travelling arc
+ * around every card an agent is working on (its clock ticks against the PC's clock). Tapping a card
+ * opens its detail; nothing on this screen writes. Boards are switched with the chips on top; the
+ * PC's active board is what opens first. What is decided where: `kanban/board.ts` (columns, rails,
+ * lanes, footer), `kanban/arc.ts` (arc state, run clock, ring geometry).
  *
  * Refresh policy (see `kanban/lane.ts` for the request side):
  * - focus (first open, and every return from a card's detail) refetches — silently when columns are
@@ -17,7 +20,7 @@
  * board that has not been filled yet does not look like an error.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { useBridge } from '../bridge/BridgeProvider';
@@ -26,8 +29,22 @@ import { isBridgeError } from '../bridge/client';
 import type { KanbanBoard, KanbanPage, KanbanTask } from '../bridge/types';
 import { BoardHeader } from '../components/kanban/BoardHeader';
 import { Column } from '../components/kanban/Column';
+import { clockSkew, pcNowSeconds } from '../kanban/arc';
+import {
+  COLUMN_GAP,
+  boardColumnNames,
+  isCollapsed,
+  lanePhase,
+  reconcileOverrides,
+  snapOffsets,
+  toggleCollapse,
+  columnWidth,
+} from '../kanban/board';
 import { STATUS_ORDER, groupByStatus, totalCards } from '../kanban/format';
+import { ru } from '../kanban/i18n';
 import { createRequestLane } from '../kanban/lane';
+import { defaultBoardPrefs, type BoardPrefs } from '../kanban/prefs';
+import { loadBoardPrefs, saveBoardPrefs } from '../kanban/prefsStore';
 import type { ScreenProps } from '../navigation/types';
 import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
@@ -46,6 +63,14 @@ export function TasksScreen({ navigation }: ScreenProps<'Tasks'>) {
   const [picked, setPicked] = useState<string | null>(null);
   /** What is actually on screen; kept beside state so effects can read it without re-subscribing. */
   const pageRef = useRef<KanbanPage | null>(null);
+  const { width: screenWidth } = useWindowDimensions();
+  /** «Lanes by profile» + the columns folded by hand — survive restarts. */
+  const [prefs, setPrefs] = useState<BoardPrefs>(defaultBoardPrefs);
+  /** PC clock minus the phone's, taken at the last answer: run clocks tick against the PC. */
+  const skewRef = useRef(0);
+  /** Wall clock, bumped every few seconds while a card is running so clocks and arcs stay true. */
+  const [tick, setTick] = useState(() => Date.now());
+  const phaseRef = useRef<string | null>(null);
 
   // One lane per screen: newest request wins, and disposal is permanent.
   const laneRef = useRef<ReturnType<typeof createRequestLane> | null>(null);
@@ -61,6 +86,8 @@ export function TasksScreen({ navigation }: ScreenProps<'Tasks'>) {
         const res = await bridge.client.kanban(wanted ? { board: wanted, signal: ticket.signal } : { signal: ticket.signal });
         if (!ticket.isCurrent()) return; // a newer board/focus already answered
         pageRef.current = res;
+        skewRef.current = clockSkew(res.now, Date.now());
+        setTick(Date.now());
         setPage(res);
         setError(null);
       } catch (err) {
@@ -123,13 +150,63 @@ export function TasksScreen({ navigation }: ScreenProps<'Tasks'>) {
   const allBoards = page?.boards ?? [];
   const boards = useMemo<KanbanBoard[]>(() => allBoards.filter((b) => !b.archived), [allBoards]);
   const columns = useMemo(
-    () => groupByStatus(page?.items ?? [], page?.columns?.length ? page.columns : STATUS_ORDER, page?.counts ?? {}),
+    () =>
+      groupByStatus(page?.items ?? [], boardColumnNames(page?.columns, STATUS_ORDER), page?.counts ?? {}).filter(
+        (c) => c.status !== 'archived',
+      ),
     [page?.items, page?.columns, page?.counts],
   );
-  const now = Date.now();
+  const nowSec = pcNowSeconds(tick, skewRef.current);
   const total = page ? totalCards(page.counts) : 0;
   const hasBoard = Boolean(page?.board) && boards.length > 0;
   const onlyArchived = !boards.length && allBoards.length > 0;
+  const boardHasWork = columns.some((c) => c.total > 0);
+  const hasRunning = columns.some((c) => c.status === 'running' && c.tasks.length > 0);
+
+  const updatePrefs = useCallback((next: BoardPrefs) => {
+    setPrefs(next);
+    void saveBoardPrefs(next);
+  }, []);
+
+  // Saved view preferences, once.
+  useEffect(() => {
+    let alive = true;
+    void loadBoardPrefs().then((saved) => {
+      if (alive) setPrefs(saved);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Run clocks and the heartbeat test only move when time does: tick every 5 s (the desktop's rate)
+  // while this tab is in front and something is running; nothing ticks otherwise.
+  useFocusEffect(
+    useCallback(() => {
+      if (!hasRunning) return undefined;
+      setTick(Date.now());
+      const id = setInterval(() => setTick(Date.now()), 5_000);
+      return () => clearInterval(id);
+    }, [hasRunning]),
+  );
+
+  // A hand-set fold lives only for the column's current empty/non-empty phase (desktop rule).
+  const phase = lanePhase(columns.map((c) => ({ name: c.status, count: c.total })));
+  const hasPage = page !== null;
+  useEffect(() => {
+    if (!hasPage) {
+      phaseRef.current = null;
+      return;
+    }
+    const next = reconcileOverrides(phaseRef.current, phase, prefs.collapsed);
+    phaseRef.current = phase;
+    if (next !== prefs.collapsed) updatePrefs({ ...prefs, collapsed: next });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to the phase only
+  }, [phase, hasPage]);
+
+  const expandedWidth = columnWidth(screenWidth);
+  const folded = columns.map((c) => isCollapsed(c.status, c.total, boardHasWork, prefs.collapsed));
+  const offsets = useMemo(() => snapOffsets(folded, expandedWidth), [folded.join(','), expandedWidth]);
 
   return (
     <SafeAreaView style={styles.root} edges={['bottom']}>
@@ -138,6 +215,8 @@ export function TasksScreen({ navigation }: ScreenProps<'Tasks'>) {
         active={page?.board ?? picked}
         total={total}
         refreshing={refreshing}
+        lanesByProfile={prefs.lanesByProfile}
+        onToggleLanes={() => updatePrefs({ ...prefs, lanesByProfile: !prefs.lanesByProfile })}
         onPick={pick}
         onRefresh={refresh}
       />
@@ -146,7 +225,7 @@ export function TasksScreen({ navigation }: ScreenProps<'Tasks'>) {
         <View style={styles.banner} testID="kanban-error">
           <Text style={styles.bannerText}>{error}</Text>
           <Pressable onPress={retry} hitSlop={8}>
-            <Text style={styles.retry}>Try again</Text>
+            <Text style={styles.retry}>{ru.retry}</Text>
           </Pressable>
         </View>
       ) : null}
@@ -159,14 +238,8 @@ export function TasksScreen({ navigation }: ScreenProps<'Tasks'>) {
 
       {!loading && page && !boards.length && !error ? (
         <View style={styles.center} testID="kanban-empty">
-          <Text style={styles.emptyTitle}>
-            {onlyArchived ? 'Every board on the PC is archived.' : 'No task boards on the PC.'}
-          </Text>
-          <Text style={styles.emptyHint}>
-            {onlyArchived
-              ? 'Unarchive one on the PC and it shows up here.'
-              : 'Boards are created on the PC (hermes kanban) and show up here.'}
-          </Text>
+          <Text style={styles.emptyTitle}>{onlyArchived ? ru.allArchived : ru.noBoards}</Text>
+          <Text style={styles.emptyHint}>{onlyArchived ? ru.allArchivedHint : ru.noBoardsHint}</Text>
         </View>
       ) : null}
 
@@ -175,13 +248,27 @@ export function TasksScreen({ navigation }: ScreenProps<'Tasks'>) {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.columns}
+          snapToOffsets={offsets}
+          snapToAlignment="start"
+          decelerationRate="fast"
           testID="kanban-columns"
         >
-          {columns.map((column) => (
+          {columns.map((column, i) => (
             <Column
               key={column.status}
-              column={column}
-              now={now}
+              name={column.status}
+              tasks={column.tasks}
+              total={column.total}
+              collapsed={folded[i]}
+              onToggle={() =>
+                updatePrefs({
+                  ...prefs,
+                  collapsed: toggleCollapse(prefs.collapsed, column.status, column.total, boardHasWork),
+                })
+              }
+              lanes={prefs.lanesByProfile}
+              width={expandedWidth}
+              nowSec={nowSec}
               refreshing={refreshing}
               onRefresh={refresh}
               onOpen={open}
@@ -211,5 +298,5 @@ const makeStyles = (colors: Palette) => StyleSheet.create({
   center: { flex: 1, padding: spacing.xl, alignItems: 'center', justifyContent: 'center', gap: spacing.xs },
   emptyTitle: { fontSize: type.body, color: colors.text, fontWeight: weight.semibold, textAlign: 'center' },
   emptyHint: { fontSize: type.meta, color: colors.muted, textAlign: 'center', lineHeight: 18 },
-  columns: { padding: spacing.md, gap: spacing.sm },
+  columns: { padding: spacing.md, gap: COLUMN_GAP },
 });
