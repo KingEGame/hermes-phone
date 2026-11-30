@@ -69,12 +69,13 @@ import { ConversationOverlay } from '../components/ConversationOverlay';
 import type { ScreenProps } from '../navigation/types';
 import { tabBarOf } from '../navigation/crossTab';
 import { formatClock, formatMessageTime } from '../chat/format';
+import { pairVoiceReplies } from '../chat/voiceReply';
 import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 type MediaSource = (path: string) => { uri: string; headers: Record<string, string> };
 
 type Row =
-  | ChatItem
+  | (ChatItem & { voices?: VoiceReply[] })
   | { kind: 'pending'; key: string; item: OutboxItem }
   | { kind: 'live'; key: string; live: LiveItem }
   | { kind: 'voice'; key: string; voice: VoiceReply };
@@ -601,10 +602,14 @@ export function ChatScreen({ navigation, route }: ScreenProps<'Chat'>) {
   }, [navigation, conv.phase]);
 
   const rows: Row[] = useMemo(() => {
-    const base: Row[] = buildTranscript(messages ?? []);
+    // The text is the bubble; a spoken reply rides on it as a ▶. Only a voice note with no text of
+    // its own (yet) keeps a bubble.
+    const items = buildTranscript(messages ?? []);
+    const paired = pairVoiceReplies(items, voice);
+    const base: Row[] = items.map((it) => (paired.byKey[it.key] ? { ...it, voices: paired.byKey[it.key] } : it));
     for (const item of pending) base.push({ kind: 'pending', key: `p${item.clientMessageId}`, item });
     for (const l of live) if (l.text.trim()) base.push({ kind: 'live', key: `l${l.liveId}`, live: l });
-    for (const v of voice) base.push({ kind: 'voice', key: `v${v.liveId}`, voice: v });
+    for (const v of paired.orphans) base.push({ kind: 'voice', key: `v${v.liveId}`, voice: v });
     return base.reverse(); // inverted list: newest first
   }, [messages, pending, live, voice]);
 
@@ -1004,7 +1009,12 @@ function RowView({
     <View style={styles.assistant}>
       {m.reasoning ? <ReasoningBlock text={m.reasoning} /> : null}
       {m.content ? <Markdown source={m.content} /> : null}
-      <Text style={styles.meta}>{formatMessageTime(m.createdAt)}</Text>
+      <View style={styles.metaRow}>
+        <Text style={styles.meta}>{formatMessageTime(m.createdAt)}</Text>
+        {row.voices?.map((v, i) => (
+          <VoiceChip key={v.liveId} source={mediaSource(v.path)} label={v.name} index={row.voices!.length > 1 ? i + 1 : 0} />
+        ))}
+      </View>
     </View>
   );
 }
@@ -1041,14 +1051,7 @@ function MediaStrip({
   );
 }
 
-/**
- * One playable voice note: ▶ / ⏸, a thin progress bar and mm:ss. `useAudioPlayer` is given the
- * authenticated media source (token + the address in use), and the header travels with the request,
- * so the PC's /v1/media answers like any other file fetch.
- */
-function VoicePlayer({ source, label }: { source: { uri: string; headers: Record<string, string> }; label?: string }) {
-  const styles = useThemedStyles(makeStyles);
-  const colors = usePalette();
+function useVoicePlayback(source: { uri: string; headers: Record<string, string> }) {
   const player = useAudioPlayer(source);
   const status = useAudioPlayerStatus(player);
   const duration = status.duration > 0 ? status.duration : 0;
@@ -1064,6 +1067,50 @@ function VoicePlayer({ source, label }: { source: { uri: string; headers: Record
     if (done) player.seekTo(0);
     player.play();
   };
+  return { status, duration, progress, toggle };
+}
+
+/**
+ * The spoken copy of a text reply: a small ▶ / ⏸ next to the message time, not a bubble of its own
+ * (the transcript is the text; this only plays what the PC also said aloud).
+ */
+function VoiceChip({
+  source,
+  label,
+  index,
+}: {
+  source: { uri: string; headers: Record<string, string> };
+  label?: string;
+  /** 1-based when one reply has several notes, 0 when there is just one. */
+  index: number;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
+  const { status, toggle } = useVoicePlayback(source);
+  return (
+    <Pressable
+      onPress={toggle}
+      style={styles.voiceChip}
+      hitSlop={8}
+      accessibilityLabel={status.playing ? 'Pause voice reply' : 'Play voice reply'}
+      accessibilityHint={label}
+      testID="voice-chip"
+    >
+      {status.playing ? <Pause size={11} color={colors.accent} /> : <Play size={11} color={colors.accent} />}
+      <Text style={styles.voiceChipText}>{status.error ? 'ошибка' : index ? `озвучка ${index}` : 'озвучка'}</Text>
+    </Pressable>
+  );
+}
+
+/**
+ * One playable voice note: ▶ / ⏸, a thin progress bar and mm:ss. `useAudioPlayer` is given the
+ * authenticated media source (token + the address in use), and the header travels with the request,
+ * so the PC's /v1/media answers like any other file fetch.
+ */
+function VoicePlayer({ source, label }: { source: { uri: string; headers: Record<string, string> }; label?: string }) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
+  const { status, duration, progress, toggle } = useVoicePlayback(source);
 
   return (
     <Pressable
@@ -1243,6 +1290,19 @@ const makeStyles = (colors: Palette) => StyleSheet.create({
   userText: { fontSize: type.body, color: colors.text, lineHeight: 22 },
   assistant: { gap: 2, paddingRight: spacing.lg },
   meta: { fontSize: 11, color: colors.muted },
+  metaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.sm },
+  voiceChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    paddingVertical: 2,
+    paddingHorizontal: spacing.sm,
+  },
+  voiceChipText: { fontSize: 11, color: colors.accent },
   notice: {
     backgroundColor: colors.surfaceMuted,
     borderRadius: radii.md,
