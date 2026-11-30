@@ -35,15 +35,26 @@
 `limitDocs≤3000`. Ответ — формат, который пакет ест без адаптеров:
 ```json
 { "available": true,
-  "documents": [{ "id": "note:<note id>", "title": "…", "summary": "<essence>", "type": "hermes|claude|cursor|user",
+  "documents": [{ "id": "note:<note id>", "title": "…", "summary": "<essence>", "url": null,
+     "documentType": "hermes|claude|cursor|codex|user",
      "createdAt": "<date ISO>", "updatedAt": "…", "spaceContainerTag": "<project|user>",
-     "metadata": { "project": "…", "scope": "project|user", "pinned": false, "archived": false },
-     "memoryEntries": [{ "id": "ent:<norm name>@note:<id>", "memory": "<entity name>", "content": "<type · aliases>",
-        "spaceId": "<project>", "isLatest": true, "isForgotten": false, "isStatic": false, "version": 1,
-        "createdAt": "…", "updatedAt": "…", "memoryRelations": { "<other memory id>": "extends" } }] }],
+     "metadata": { "project": "…", "scope": "project|user", "pinned": false, "archived": false, "agent": "…" },
+     "memories": [{ "id": "ent:<norm name>@note:<id>", "memory": "<entity name>", "content": "<type · aliases>",
+        "spaceId": "<project>", "isLatest": true, "isForgotten": false,
+        "createdAt": "…", "memoryRelations": { "<other memory id>": "extends" } }] }],
   "stats": { "documents": 0, "memories": 0, "edges": { "derives": 0, "updates": 0, "extends": 0 } },
   "truncated": false }
 ```
+Поправка реализации (MEMGRAPH-1, сверено с `packages/memory-graph/src/api-types.ts`): пакет читает
+`documentType` и `memories` (не `type`/`memoryEntries`, как было в первом наброске). Необязательные поля memory
+опускаются, когда равны умолчаниям пакета (`isStatic:false`, `version:1`, `updatedAt` = `createdAt`, пустые
+`forgetAfter`/`parentMemoryId`) — иначе ~14k memory раздувают ответ на мегабайты; присутствуют только когда заданы:
+`content`, `forgetReason` (причина архивации), `version`/`parentMemoryId`/`rootMemoryId` (у `updates`-новой),
+`sourceMetadata {type, rels[]}` (имена rel для поповера). `forgetAfter` никогда не ставится (иначе рамка станет
+«скоро забудется»). Связь document→memory пакет рисует сам по вложенности (линия «derives»), поэтому внутри
+`memoryRelations` только `updates`/`extends`; `stats.edges.derives` = число этих линий. Заметка без frontmatter-`id`
+не заметка. `GET /v1/memory/note` принимает `<note id>`, `note:<id>` и id memory (`ent:…@note:<id>`).
+
 Маппинг vault → Supermemory (единственное место правды — новый чистый модуль `server/phone_bridge/memgraph.py` + тест):
 
 | Vault | Узел/ребро графа | Вид |

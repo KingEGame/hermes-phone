@@ -77,14 +77,21 @@ async def main() -> int:
     (mem / "projects" / "demo" / "sessions").mkdir(parents=True)
     (mem / "archive" / "user").mkdir(parents=True)
     (mem / "user" / "user-smoke.md").write_text(
-        "---\nid: user-smoke\nscope: user\nproject: null\ndate: '2026-11-18'\npinned: true\n---\n"
+        "---\nid: user-smoke\nscope: user\nproject: null\ndate: '2026-11-18'\npinned: true\n"
+        "essence: Owner fact about the lighthouse.\nentities:\n- name: Lighthouse\n  type: service\n"
+        "  project: demo\n  aliases:\n  - beacon\n- name: Bridge\n  type: component\n  project: demo\n---\n"
         "The owner keeps the lighthouse notes in the bridge cache.\n", encoding="utf-8")
     (mem / "projects" / "demo" / "sessions" / "hermes-smoke.md").write_text(
-        "---\nid: hermes-smoke\nscope: project\nproject: demo\ndate: '2026-11-19'\npinned: false\n---\n"
+        "---\nid: hermes-smoke\nscope: project\nproject: demo\nagent: hermes\ndate: '2026-11-19'\npinned: false\n"
+        "essence: The bridge shipped the lighthouse screen.\nentities:\n- name: lighthouse\n  type: service\n"
+        "  project: demo\n- name: Bridge\n  type: component\n  project: demo\n- name: Old screen\n  type: component\n"
+        "  project: demo\n- name: Bridge\n  type: component\n  project: demo\nlinks:\n- from: Bridge\n"
+        "  rel: part_of\n  to: lighthouse\nsupersedes: []\n---\n"
         "# hermes session smoke\n\nThe bridge shipped the lighthouse screen.\n\n## Done\n- tested\n",
         encoding="utf-8")
     (mem / "archive" / "user" / "user-old.md").write_text(
-        "---\nid: user-old\nscope: user\ndate: '2020-01-01'\n---\nForgotten lighthouse note.\n",
+        "---\nid: user-old\nscope: user\ndate: '2020-01-01'\narchived_reason: unused\nentities:\n"
+        "- name: Lighthouse\n  type: service\n---\nForgotten lighthouse note.\n",
         encoding="utf-8")
     (mem / "index.md").write_text("# Index\nlighthouse\n", encoding="utf-8")
 
@@ -311,6 +318,76 @@ async def main() -> int:
                                                params={"q": "lighthouse", "limit": "1"})).json()
             check("memory limit caps the page", len(capped_mem["items"]) == 1,
                   f"{len(capped_mem['items'])} items")
+
+            # ---- memory graph (vault -> Supermemory-style graph) + one note for the side panel ----
+            check("memory graph requires a paired device",
+                  (await http.get(f"{base}/v1/memory/graph")).status == 401)
+            check("memory note requires a paired device",
+                  (await http.get(f"{base}/v1/memory/note", params={"id": "hermes-smoke"})).status == 401)
+            gr = await http.get(f"{base}/v1/memory/graph", headers=H)
+            check("memory graph answers JSON", gr.status == 200 and gr.content_type == "application/json",
+                  f"{gr.status} {gr.content_type}")
+            graph = await gr.json()
+            gdocs = {d["id"]: d for d in graph["documents"]}
+            check("memory graph: vault notes (incl. archive) are documents",
+                  graph["available"] is True and set(gdocs) == {"note:user-smoke", "note:hermes-smoke", "note:user-old"},
+                  str(sorted(gdocs)))
+            check("memory graph: package shape (documentType + nested memories)",
+                  all(d["documentType"] and isinstance(d["memories"], list) and d["createdAt"]
+                      for d in gdocs.values())
+                  and gdocs["note:hermes-smoke"]["documentType"] == "hermes"
+                  and gdocs["note:user-smoke"]["documentType"] == "user")
+            smoke_mems = {m["id"]: m for m in gdocs["note:hermes-smoke"]["memories"]}
+            check("memory graph: only shared entities become memories (case-folded, deduped)",
+                  sorted(smoke_mems) == ["ent:bridge@note:hermes-smoke", "ent:lighthouse@note:hermes-smoke"],
+                  str(sorted(smoke_mems)))
+            lh_user = next(m for m in gdocs["note:user-smoke"]["memories"] if m["memory"] == "Lighthouse")
+            lh_smoke = smoke_mems["ent:lighthouse@note:hermes-smoke"]
+            lh_old = gdocs["note:user-old"]["memories"][0]
+            check("memory graph: same entity chains by date as extends (newer -> older)",
+                  lh_smoke["memoryRelations"].get(lh_user["id"]) == "extends"
+                  and lh_user["memoryRelations"].get(lh_old["id"]) == "extends", str(lh_smoke["memoryRelations"]))
+            check("memory graph: link between two memories of one note is extends",
+                  smoke_mems["ent:bridge@note:hermes-smoke"]["memoryRelations"].get(lh_smoke["id"]) == "extends")
+            check("memory graph: archived note -> forgotten memory",
+                  lh_old["isForgotten"] is True and lh_smoke["isForgotten"] is False and lh_old["forgetReason"] == "unused")
+            check("memory graph stats match the documents",
+                  graph["stats"]["documents"] == 3 and graph["stats"]["memories"] == 5
+                  and graph["stats"]["edges"]["derives"] == 5 and graph["truncated"] is False, str(graph["stats"]))
+            no_arch = await (await http.get(f"{base}/v1/memory/graph", headers=H, params={"archived": "0"})).json()
+            check("memory graph archived=0 drops the archive",
+                  "note:user-old" not in {d["id"] for d in no_arch["documents"]})
+            scoped_graph = await (await http.get(f"{base}/v1/memory/graph", headers=H,
+                                                 params={"project": "demo", "minShared": "1"})).json()
+            check("memory graph project filter + minShared=1",
+                  [d["id"] for d in scoped_graph["documents"]] == ["note:hermes-smoke"]
+                  and len(scoped_graph["documents"][0]["memories"]) == 3)
+            check("memory graph limitDocs truncates to the newest",
+                  (lambda g: g["truncated"] is True and [d["id"] for d in g["documents"]] == ["note:hermes-smoke"])(
+                      await (await http.get(f"{base}/v1/memory/graph", headers=H, params={"limitDocs": "1"})).json()))
+            check("memory graph garbage params -> 400",
+                  (await http.get(f"{base}/v1/memory/graph", headers=H, params={"minShared": "many"})).status == 400
+                  and (await http.get(f"{base}/v1/memory/graph", headers=H, params={"archived": "maybe"})).status == 400)
+            note_row = await (await http.get(f"{base}/v1/memory/note", headers=H,
+                                             params={"id": "hermes-smoke"})).json()
+            check("memory note: body, entities, links, essence",
+                  note_row["id"] == "hermes-smoke" and note_row["project"] == "demo"
+                  and "lighthouse screen" in note_row["body"] and note_row["essence"].startswith("The bridge shipped")
+                  and len(note_row["entities"]) == 4 and note_row["links"][0]["rel"] == "part_of", str(note_row)[:160])
+            check("memory note accepts the graph's own ids",
+                  (await (await http.get(f"{base}/v1/memory/note", headers=H,
+                                         params={"id": "note:user-smoke"})).json())["id"] == "user-smoke"
+                  and (await (await http.get(f"{base}/v1/memory/note", headers=H,
+                                             params={"id": "ent:lighthouse@note:hermes-smoke"})).json())["id"] == "hermes-smoke")
+            check("memory note: unknown id -> 404",
+                  (await http.get(f"{base}/v1/memory/note", headers=H, params={"id": "nope"})).status == 404)
+            check("memory note: a path is never an id (no traversal) -> 404",
+                  all([(await http.get(f"{base}/v1/memory/note", headers=H, params={"id": evil})).status == 404
+                       for evil in ("../../etc/passwd", "/etc/passwd", "projects/demo/sessions/hermes-smoke",
+                                    "hermes-smoke.md", "index")]))
+            check("memory note: missing id -> 400",
+                  (await http.get(f"{base}/v1/memory/note", headers=H)).status == 400
+                  and (await http.get(f"{base}/v1/memory/note?id=", headers=H)).status == 400)
 
             # ---- composer catalogs: slash commands + models (desktop parity) ----
             cmds = await (await http.get(f"{base}/v1/commands", headers=H)).json()

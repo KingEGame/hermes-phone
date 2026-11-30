@@ -29,6 +29,8 @@ STEPS=(
   "test:server-search|python3 server/phone_bridge/search_test.py"
   # Long-term memory screen: read-only search over the brain vault (fixture vaults only).
   "test:server-memory|python3 server/phone_bridge/memory_test.py"
+  # Memory graph: vault -> Supermemory-style documents/memories/relations (fixture vault only).
+  "test:server-memgraph|python3 server/phone_bridge/memgraph_test.py"
   "test:server-approvals|python3 server/phone_bridge/approvals_test.py"
   # Cron view + CLI actions (fixture jobs.json, stub CLI — no real job is touched).
   "test:server-cronjobs|python3 server/phone_bridge/cronjobs_test.py"

@@ -65,6 +65,7 @@ try:
     from . import display as message_display
     from . import gitview as phone_gitview
     from . import memory as phone_memory
+    from . import memgraph as phone_memgraph
     from . import search as phone_search
     from . import theme_sync as phone_themes
     from . import themes as phone_theme_catalog
@@ -77,6 +78,7 @@ except ImportError:  # loaded as a top-level module (tests)
     import display as message_display  # type: ignore[no-redef]
     import gitview as phone_gitview  # type: ignore[no-redef]
     import memory as phone_memory  # type: ignore[no-redef]
+    import memgraph as phone_memgraph  # type: ignore[no-redef]
     import search as phone_search  # type: ignore[no-redef]
     import theme_sync as phone_themes  # type: ignore[no-redef]
     import themes as phone_theme_catalog  # type: ignore[no-redef]
@@ -778,6 +780,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_get("/v1/search", self._h_search)
             # Long-term memory (brain vault): read-only search for the «Память» screen.
             r.add_get("/v1/memory/search", self._h_memory_search)
+            r.add_get("/v1/memory/graph", self._h_memory_graph)
+            r.add_get("/v1/memory/note", self._h_memory_note)
             r.add_get("/v1/cron", self._h_cron)
             r.add_post("/v1/cron/{jid}/{action}", self._h_cron_action)
             r.add_get("/v1/kanban", self._h_kanban)
@@ -1813,6 +1817,36 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
                 "title": row["title"], "snippet": row["snippet"], "pinned": bool(row.get("pinned")),
             })
         return web.json_response({"items": items, "q": query, "available": bool(found.get("available"))})
+
+    async def _h_memory_graph(self, request: "web.Request") -> "web.Response":
+        """The whole vault as one Supermemory-style graph (``GET /v1/memory/graph``).
+
+        Query: ``project`` (brain project slug), ``minShared`` (default 2: an entity must occur in
+        ≥N notes to become a memory node), ``archived`` (1|0, default 1), ``limitDocs`` (≤3000).
+        The body is the shape ``@supermemory/memory-graph`` consumes (see ``memgraph.py`` for the
+        vault → graph mapping). Read-only file access, built off the event loop and cached per
+        vault version, so a repeat request on an unchanged vault costs a directory stat pass.
+        """
+        try:
+            params = phone_memgraph.parse_graph_params(request.query)
+        except ValueError as e:
+            return self._err(400, "VALIDATION_ERROR", str(e))
+        body = await asyncio.to_thread(phone_memgraph.graph_bytes, self._memory_root, **params)
+        return web.Response(body=body, content_type="application/json")
+
+    async def _h_memory_note(self, request: "web.Request") -> "web.Response":
+        """One vault note for the graph's side panel (``GET /v1/memory/note?id=``).
+
+        The id is resolved through the vault index (never a path), so ``..`` and absolute paths
+        simply do not exist; an unknown id is a 404.
+        """
+        note_id = phone_memgraph.canonical_note_id(request.query.get("id"))
+        if not note_id:
+            return self._err(400, "VALIDATION_ERROR", "id is required")
+        found = await asyncio.to_thread(phone_memgraph.note, self._memory_root, note_id)
+        if found is None:
+            return self._err(404, "MEMORY_NOTE_NOT_FOUND", "no such note in the memory vault")
+        return web.json_response(found)
 
     async def _h_cron(self, request: "web.Request") -> "web.Response":
         """Scheduled jobs on this PC (``GET /v1/cron``), read-only.
