@@ -33,6 +33,7 @@ import { metaConfigStore } from './configCache';
 import { nodeEvents, type LinkInfo } from './events';
 import { liveIndicators } from './liveIndicators';
 import { NodeNotifyHost } from './NodeNotifyHost';
+import { NODE_HOST_KEY, SILENT_ALERT_KEY, SILENT_ALERT_MS, SILENT_ALERT_TEXT, SILENT_ALERT_TITLE, normalizeNodeHost, pickNodeBase } from './nodeHost';
 import { NodeOutbox, TOPIC_EVENT, TOPIC_STATUS } from './outbox';
 import { openNodeDb } from './outbox.device';
 import { isNodeId, nodeUrl, CAMERA_CAPABILITY, MIC_CAPABILITY, SPEAKER_CAPABILITY, type StatusPayload } from './protocol';
@@ -57,6 +58,10 @@ export interface NodeApi {
   nodeId: string;
   /** Rename the node; false when the name is not `[a-z0-9_-]{1,32}`. */
   setNodeId: (id: string) => Promise<boolean>;
+  /** Where Mate runs when it is not on the hub's PC (e.g. node2); null follows the active hub. */
+  nodeHost: string | null;
+  /** Set the Mate host ('' follows the hub again); false when the text is not a host name or address. */
+  setNodeHost: (raw: string) => Promise<boolean>;
   link: LinkInfo | null;
   state: NodeUiState;
   lastStatus: { at: number; payload: StatusPayload } | null;
@@ -88,13 +93,26 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const [cards, dispatchCards] = useReducer((s: CardState, a: CardAction) => reduceCards(s, a, Date.now()), EMPTY_CARDS);
   const channelRef = useRef<NodeChannel | null>(null);
   const reporterRef = useRef<StatusReporter | null>(null);
+  const [nodeHost, setNodeHostState] = useState<string | null>(null);
+  const nodeHostRef = useRef<string | null>(null);
+  nodeHostRef.current = nodeHost;
 
   useEffect(() => {
-    void Promise.all([SecureStore.getItemAsync(ENABLED_KEY), SecureStore.getItemAsync(NODE_ID_KEY)]).then(([on, id]) => {
+    void Promise.all([SecureStore.getItemAsync(ENABLED_KEY), SecureStore.getItemAsync(NODE_ID_KEY), SecureStore.getItemAsync(NODE_HOST_KEY)]).then(([on, id, host]) => {
       setEnabledState(on === '1');
       if (id && isNodeId(id)) setNodeIdState(id);
+      if (host && normalizeNodeHost(host)) setNodeHostState(normalizeNodeHost(host) ?? null);
       setReady(true);
     });
+  }, []);
+
+  const setNodeHost = useCallback(async (raw: string) => {
+    const host = normalizeNodeHost(raw);
+    if (host === undefined) return false;
+    if (host) await SecureStore.setItemAsync(NODE_HOST_KEY, host);
+    else await SecureStore.deleteItemAsync(NODE_HOST_KEY);
+    setNodeHostState(host);
+    return true;
   }, []);
 
   const setEnabled = useCallback(async (on: boolean) => {
@@ -209,8 +227,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         // The best address first (what the bridge socket uses), then the PC's other known ones, two tries each.
         url: (attempt) => {
           const b = bridgeRef.current;
-          const list = [b.activeUrl, ...b.pairing.addresses.filter((u) => u !== b.activeUrl)].filter(Boolean);
-          const pick = list.length ? list[Math.floor(attempt / 2) % list.length] : null;
+          const pick = pickNodeBase({ override: nodeHostRef.current, activeUrl: b.activeUrl, addresses: b.pairing.addresses, attempt });
           return pick ? nodeUrl(pick) : null;
         },
         // Read the store on EVERY (re)connect: the bridge socket may have rotated the token meanwhile (§2.3).
@@ -393,6 +410,27 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     };
   }, [ready, enabled, nodeId, hubKey, hasToken, bridge.ready]);
 
+  // A new Mate host in Settings: redial at once.
+  useEffect(() => {
+    channelRef.current?.kick();
+  }, [nodeHost]);
+
+  // "Mate не отвечает": the link has not been live for five minutes while the node is on. One notification, withdrawn
+  // when the link comes back. `sinceMs` restarts at every connecting/offline flap, so the clock is kept here.
+  const downSince = useRef<number | null>(null);
+  useEffect(() => {
+    const kind = link?.kind;
+    if (!enabled || !ready || kind === 'live' || kind === 'disabled' || kind === 'stopped' || kind === undefined) {
+      if (kind === 'live' || !enabled) HermesBackground.nodeNotifyCancel?.(SILENT_ALERT_KEY);
+      if (kind === 'live' || !enabled) downSince.current = null;
+      return;
+    }
+    if (downSince.current === null) downSince.current = Date.now();
+    const wait = Math.max(0, SILENT_ALERT_MS - (Date.now() - downSince.current));
+    const t = setTimeout(() => HermesBackground.nodeNotify?.(SILENT_ALERT_KEY, SILENT_ALERT_TITLE, SILENT_ALERT_TEXT, [], true, 0), wait);
+    return () => clearTimeout(t);
+  }, [enabled, ready, link?.kind]);
+
   // The bridge moved to another address (home Wi-Fi ↔ Tailscale): redial the node channel too.
   useEffect(() => {
     channelRef.current?.kick();
@@ -417,8 +455,8 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const retry = useCallback(() => channelRef.current?.kick(), []);
 
   const value = useMemo<NodeApi>(
-    () => ({ ready, enabled, setEnabled, nodeId, setNodeId, link, state: uiState(enabled, link), lastStatus, cards, answer, dismissToast, retry }),
-    [ready, enabled, setEnabled, nodeId, setNodeId, link, lastStatus, cards, answer, dismissToast, retry],
+    () => ({ ready, enabled, setEnabled, nodeId, setNodeId, nodeHost, setNodeHost, link, state: uiState(enabled, link), lastStatus, cards, answer, dismissToast, retry }),
+    [ready, enabled, setEnabled, nodeId, setNodeId, nodeHost, setNodeHost, link, lastStatus, cards, answer, dismissToast, retry],
   );
 
   return (

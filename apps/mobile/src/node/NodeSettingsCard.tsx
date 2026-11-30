@@ -17,9 +17,12 @@ export function NodeSettingsCard() {
   const bridge = useBridge();
   const [name, setName] = useState(node.nodeId);
   const [badName, setBadName] = useState(false);
+  const [host, setHost] = useState(node.nodeHost ?? '');
+  const [badHost, setBadHost] = useState(false);
   const [, tick] = useState(0);
 
   useEffect(() => setName(node.nodeId), [node.nodeId]);
+  useEffect(() => setHost((node.nodeHost ?? '').replace(/^https:\/\//, '')), [node.nodeHost]);
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 5000); // keeps "12 s ago" honest
     return () => clearInterval(t);
@@ -36,6 +39,12 @@ export function NodeSettingsCard() {
     const ok = await node.setNodeId(name);
     setBadName(!ok);
     if (!ok) setName(node.nodeId);
+  };
+
+  const commitHost = async () => {
+    const ok = await node.setNodeHost(host);
+    setBadHost(!ok);
+    if (!ok) setHost((node.nodeHost ?? '').replace(/^https:\/\//, ''));
   };
 
   return (
@@ -72,6 +81,26 @@ export function NodeSettingsCard() {
         </View>
         {badName ? <Text style={styles.error}>Use 1–32 letters, digits, “_” or “-”.</Text> : null}
         <Text style={styles.note}>Must match the name under <Text style={styles.mono}>nodes:</Text> in the PC’s config.yaml.</Text>
+
+        <View style={styles.row}>
+          <Text style={styles.muted}>Mate host</Text>
+          <TextInput
+            style={[styles.input, badHost && styles.inputBad]}
+            value={host}
+            onChangeText={setHost}
+            onBlur={() => void commitHost()}
+            onSubmitEditing={() => void commitHost()}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="follows the PC"
+            testID="node-host"
+          />
+        </View>
+        {badHost ? <Text style={styles.error}>Use a host name or an IP address.</Text> : null}
+        <Text style={styles.note}>
+          Leave empty while Mate runs on the PC. Set it (for example <Text style={styles.mono}>node2.tail246b3f.ts.net</Text>) when Mate
+          runs on another machine; chat with Hermes stays on the PC.
+        </Text>
 
         <View style={styles.row}>
           <Text style={styles.muted}>State</Text>
