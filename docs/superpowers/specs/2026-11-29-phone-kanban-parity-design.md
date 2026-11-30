@@ -38,6 +38,18 @@
 `link_counts{parents,children}`. Деталь: + `events[]`, `runs[]` (profile, outcome/status, started/ended, summary),
 `diagnostics[]`, `attachments[]` (метаданные). `GET /v1/kanban/{board}/{tid}/log?tail=` — хвост лога воркера (≤64 KB).
 
+**Как реализовано (P1, `server/phone_bridge/boards_desktop.py`).** Страница и деталь = старая проекция `boards.py` +
+поля десктопа, посчитанные публичными функциями `hermes_cli.kanban_db`/`kanban_diagnostics` на read-only соединении
+(`mode=ro`, `query_only`; `kanban_db.connect()` не вызывается — он мигрирует). Флаг `desktop: true|false` на странице и
+в детали: `false` = Hermes не импортируется / схема неизвестна → ровно старый payload. Коллизии имён решены в пользу
+старого APK: `created_at` остаётся ISO-строкой, эпоха десктопа — `created_at_ts` (так же у комментариев). Страница
+дополнительно: `now`, `tenants`, `assignees`, `latest_event_id`. Карточка списка: `body` ≤200 (`body_truncated`),
+`latest_summary` ≤200, `warnings` — бейдж `{count,kinds,latest_at,highest_severity}` или `null`; полный список
+диагностик — только в детали. Деталь: `events` (новейшие ≤200), `runs` (≤100), `diagnostics`, `attachments` (без
+`stored_path`), `links`, `link_tasks`, `child_results`, `degraded[]` (секции, которые не удалось прочитать). Не
+отдаются: `claim_lock`, абсолютные пути вложений и лога. Лог: `<board>/logs/<tid>.log`, `tail` по умолчанию 16 KB,
+максимум 64 KB, обрезка по границе строки, `exists:false` для карточки без запусков, симлинк за пределы `logs/` — не читается.
+
 ### Запись — только через CLI ПК (как `/v1/cron`)
 `POST /v1/kanban/{board}/{tid}/comment {body}` → `hermes kanban --board B comment TID --body …`;
 `POST …/{tid}/status {to}` → `unblock|block|promote|archive|complete` по таблице; цели из `LOCKED_COLUMNS` → 409;

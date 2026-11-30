@@ -786,6 +786,7 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_post("/v1/cron/{jid}/{action}", self._h_cron_action)
             r.add_get("/v1/kanban", self._h_kanban)
             r.add_get("/v1/kanban/{board}/{tid}", self._h_kanban_task)
+            r.add_get("/v1/kanban/{board}/{tid}/log", self._h_kanban_log)
             r.add_get("/v1/sessions", self._h_sessions)
             r.add_get("/v1/sessions/{sid}", self._h_session)
             r.add_get("/v1/sessions/{sid}/messages", self._h_messages)
@@ -1889,7 +1890,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         """The PC's task boards (``GET /v1/kanban?board=&status=``), read-only.
 
         A projection of the dispatcher's own ``kanban/boards/<slug>/kanban.db``; the connection is
-        opened ``mode=ro`` and the bridge has no write path at all (see ``boards.py``). A broken or
+        opened ``mode=ro`` and the bridge has no write path at all (see ``boards.py``). Cards carry
+        the desktop board's fields too (``boards_desktop.py``, ``desktop: true``). A broken or
         foreign board degrades to an empty list, an unknown board is a 404.
         """
         board = str(request.query.get("board") or "").strip() or None
@@ -1910,6 +1912,16 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         except phone_boards.Rejected as e:
             return self._err(e.status, e.code, e.message)
         return web.json_response(detail)
+
+    async def _h_kanban_log(self, request: "web.Request") -> "web.Response":
+        """Tail of a card's worker log (``GET /v1/kanban/{board}/{task}/log?tail=<bytes ≤ 64 KB>``)."""
+        board = str(request.match_info.get("board") or "").strip()
+        tid = str(request.match_info.get("tid") or "").strip()
+        try:
+            res = await asyncio.to_thread(phone_boards.read_log, self._home, board, tid, request.query.get("tail"))
+        except phone_boards.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        return web.json_response(res)
 
     async def _h_chat_session(self, request: "web.Request") -> "web.Response":
         sid = await asyncio.to_thread(self._state.find_phone_session, request.match_info["chat_id"])

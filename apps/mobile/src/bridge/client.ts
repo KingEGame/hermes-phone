@@ -7,6 +7,7 @@ import type {
   CronAction,
   CronActionResponse,
   CronJobsPage,
+  KanbanLog,
   KanbanPage,
   KanbanTaskDetail,
   Health,
@@ -424,6 +425,15 @@ export class BridgeClient {
   /** One card: header, description, the last run's summary and the comment timeline. */
   kanbanTask(board: string, taskId: string): Promise<KanbanTaskDetail> {
     return this.request('GET', `/v1/kanban/${encodeURIComponent(board)}/${encodeURIComponent(taskId)}`);
+  }
+
+  /** Tail of a card's worker log (`tail` in bytes, the PC caps it at 64 KB; default 16 KB). */
+  kanbanLog(board: string, taskId: string, tail?: number): Promise<KanbanLog> {
+    const suffix = tail ? `?tail=${Math.floor(tail)}` : '';
+    return this.request(
+      'GET',
+      `/v1/kanban/${encodeURIComponent(board)}/${encodeURIComponent(taskId)}/log${suffix}`,
+    );
   }
 
   /** Slash-command catalog from the gateway's own registry (desktop composer parity). */

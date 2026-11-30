@@ -975,6 +975,99 @@ async def main() -> int:
             check("unknown card -> 404", kanban_task_ghost.status == 404, str(kanban_task_ghost.status))
             check("kanban never wrote the board", kdb.read_bytes() == kbytes)
 
+            # ---- kanban as the desktop serves it: a board in the REAL schema, written by Hermes' own
+            # kanban_db into the temp tree (the fixture above is a reduced schema → legacy payload). ----
+            from hermes_cli import kanban_db as _kb, kanban_db_connect as _kbc
+            _saved_env = {k: os.environ.pop(k) for k in list(os.environ)
+                          if k.startswith("HERMES_KANBAN_") or k == "HERMES_DELEGATED_CHILD_CONTEXT"}
+            _saved_home = os.environ.get("HERMES_HOME")
+            os.environ["HERMES_HOME"] = str(tmp / "kanban-build-home")
+            (tmp / "kanban-build-home").mkdir()
+            try:
+                rdir = kdir / "boards" / "smoke-real"
+                rdir.mkdir()
+                (rdir / "board.json").write_text(json.dumps({"slug": "smoke-real", "name": "Smoke Real"}), "utf-8")
+                rdb = rdir / "kanban.db"
+                rconn = _kbc.connect(db_path=rdb)
+                try:
+                    rp = _kb.create_task(rconn, title="Real parent", assignee="mate-dev")
+                    _kb.claim_task(rconn, rp)
+                    _kb.complete_task(rconn, rp, summary="Parent shipped", result="r", force=True)
+                    rr = _kb.create_task(rconn, title="Real running", body="b" * 400, assignee="mate-dev",
+                                         parents=[rp], priority=40)
+                    _kb.claim_task(rconn, rr)
+                    _kb.add_comment(rconn, rr, "user", "hi from smoke")
+                    _kb.add_attachment(rconn, rr, filename="spec.txt", stored_path="/tmp/smoke-private/spec.txt",
+                                       content_type="text/plain", size=3, uploaded_by="user")
+                finally:
+                    rconn.close()
+            finally:
+                os.environ.pop("HERMES_HOME", None)
+                if _saved_home is not None:
+                    os.environ["HERMES_HOME"] = _saved_home
+                os.environ.update(_saved_env)
+            rbytes = rdb.read_bytes()
+            real_page = await (await http.get(f"{base}/v1/kanban", headers=H, params={"board": "smoke-real"})).json()
+            real_cards = {t["id"]: t for t in real_page["items"]}
+            real_run = real_cards.get(rr) or {}
+            check("kanban payload is the desktop's on a real-schema board", real_page.get("desktop") is True
+                  and isinstance(real_page.get("now"), int) and "mate-dev" in real_page.get("assignees", []),
+                  str({k: real_page.get(k) for k in ("desktop", "now", "assignees")}))
+            check("running card carries the run clock, link counts, warnings and a clipped body",
+                  isinstance(real_run.get("current_run_started_at"), int)
+                  and real_run.get("link_counts") == {"parents": 1, "children": 0} and "warnings" in real_run
+                  and len(real_run.get("body") or "") == 200 and real_run.get("body_truncated") is True,
+                  str({k: real_run.get(k) for k in ("current_run_started_at", "link_counts", "warnings")}))
+            check("parent card carries latest_summary and progress",
+                  real_cards[rp].get("latest_summary") == "Parent shipped"
+                  and real_cards[rp].get("progress") == {"done": 0, "total": 1}, str(real_cards[rp].get("progress")))
+            check("older fields keep their type (created_at ISO string, epoch beside it)",
+                  isinstance(real_run.get("created_at"), str) and isinstance(real_run.get("created_at_ts"), int)
+                  and real_run.get("comment_count") == 1, str(real_run.get("created_at")))
+            check("a reduced-schema board still serves the legacy payload (desktop false)",
+                  kanban_res.get("desktop") is False and "latest_summary" not in cards["t_smoke_run"],
+                  str(kanban_res.get("desktop")))
+            real_detail = await (await http.get(f"{base}/v1/kanban/smoke-real/{rr}", headers=H)).json()
+            check("card detail carries events, runs, attachments, links, diagnostics",
+                  real_detail.get("desktop") is True and real_detail.get("degraded") == []
+                  and any(e["kind"] == "claimed" for e in real_detail["events"])
+                  and [r["status"] for r in real_detail["runs"]] == ["running"]
+                  and [a["filename"] for a in real_detail["attachments"]] == ["spec.txt"]
+                  and real_detail["links"]["parents"] == [rp] and isinstance(real_detail["diagnostics"], list),
+                  str({k: real_detail.get(k) for k in ("desktop", "degraded", "links")}))
+            check("card detail never reveals PC paths or locks",
+                  "/tmp/smoke-private" not in json.dumps(real_detail) and "claim_lock" not in json.dumps(real_detail))
+            check("older detail fields survive next to the desktop ones",
+                  real_detail["task"]["body"] == "b" * 400 and real_detail["comments"][0]["body"] == "hi from smoke"
+                  and isinstance(real_detail["comments"][0]["created_at"], str)
+                  and [p["id"] for p in real_detail["parents"]] == [rp])
+            log_anon = await http.get(f"{base}/v1/kanban/smoke-real/{rr}/log")
+            check("worker log requires a paired device", log_anon.status == 401, str(log_anon.status))
+            log_none = await (await http.get(f"{base}/v1/kanban/smoke-real/{rr}/log", headers=H)).json()
+            check("a card that never wrote a log reads as exists=false",
+                  log_none["exists"] is False and log_none["content"] == "", str(log_none))
+            (rdir / "logs").mkdir()
+            (rdir / "logs" / f"{rr}.log").write_text("".join(f"worker line {i:03d}\n" for i in range(100)), "utf-8")
+            log_tail = await (await http.get(f"{base}/v1/kanban/smoke-real/{rr}/log", headers=H,
+                                             params={"tail": "64"})).json()
+            check("worker log tail: last lines only, cut at a line boundary, flagged truncated",
+                  log_tail["exists"] and log_tail["truncated"] and len(log_tail["content"].encode()) <= 64
+                  and log_tail["content"].startswith("worker line") and log_tail["content"].endswith("099\n")
+                  and log_tail["size_bytes"] == 100 * len("worker line 000\n"), str(log_tail))
+            check("worker log never reveals its path", "path" not in log_tail and str(tmp) not in json.dumps(log_tail))
+            log_big = await (await http.get(f"{base}/v1/kanban/smoke-real/{rr}/log", headers=H,
+                                            params={"tail": "999999999"})).json()
+            check("worker log tail above 64 KB is clamped, a short log comes whole",
+                  log_big["exists"] and log_big["truncated"] is False and len(log_big["content"]) == 1600)
+            for bad_tail in ("abc", "0"):
+                bad = await http.get(f"{base}/v1/kanban/smoke-real/{rr}/log", headers=H, params={"tail": bad_tail})
+                check(f"worker log tail={bad_tail} -> 400", bad.status == 400, str(bad.status))
+            log_ghost = await http.get(f"{base}/v1/kanban/smoke-real/t_ghost/log", headers=H)
+            check("worker log of an unknown card -> 404", log_ghost.status == 404, str(log_ghost.status))
+            log_board = await http.get(f"{base}/v1/kanban/ghost/{rr}/log", headers=H)
+            check("worker log of an unknown board -> 404", log_board.status == 404, str(log_board.status))
+            check("kanban desktop payload never wrote the board", rdb.read_bytes() == rbytes)
+
             empty = await http.post(f"{base}/v1/chats/{chat}/messages", headers=H, json={"text": " "})
             check("empty message rejected", empty.status == 400, str(empty.status))
             dup = await (await http.post(f"{base}/v1/chats/{chat}/messages", headers=H,

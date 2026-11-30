@@ -440,6 +440,42 @@ export interface KanbanTask {
   child_count: number;
   /** Comments on the card's thread — the number the card badge shows. */
   comment_count: number;
+  /**
+   * Desktop-board fields (`desktop: true` on the page; absent from an older bridge or when the PC's
+   * Hermes could not map the board). Epoch seconds unless noted. Optional on purpose.
+   */
+  created_at_ts?: number;
+  /** Newest non-empty run summary, ≤200 chars on a list card. */
+  latest_summary?: string | null;
+  /** Start of the CURRENT run — the clock ticks from here, not from `started_at`. */
+  current_run_started_at?: number | null;
+  last_heartbeat_at?: number | null;
+  started_at?: number | null;
+  completed_at?: number | null;
+  block_kind?: string | null;
+  /** Children done / total; null when the card has no children. */
+  progress?: { done: number; total: number } | null;
+  /** Diagnostics badge; null when the card is healthy. */
+  warnings?: KanbanWarnings | null;
+  link_counts?: { parents: number; children: number };
+  /** List cards carry a ≤200-char body preview (`body_truncated`); the full text is the detail's. */
+  body?: string | null;
+  body_truncated?: boolean;
+  tenant?: string | null;
+  skills?: string[] | null;
+  workspace_kind?: string;
+  age?: {
+    created_age_seconds: number | null;
+    started_age_seconds: number | null;
+    time_to_complete_seconds: number | null;
+  };
+}
+
+export interface KanbanWarnings {
+  count: number;
+  kinds: Record<string, number>;
+  latest_at: number;
+  highest_severity: 'warning' | 'error' | 'critical' | string | null;
 }
 
 export interface KanbanPage {
@@ -454,6 +490,15 @@ export interface KanbanPage {
   counts: Record<string, number>;
   /** Column order the PC uses. */
   columns: string[];
+  /** True when the cards carry the desktop fields above; false = the older, smaller payload. */
+  desktop?: boolean;
+  /** PC clock (epoch seconds) at answer time — run clocks are `now - current_run_started_at`. */
+  now?: number;
+  tenants?: string[];
+  /** Known profiles (on disk or holding a card) — lanes and the assignee picker. */
+  assignees?: string[];
+  /** Highest `task_events.id` seen; null when the desktop fields are unavailable. */
+  latest_event_id?: number | null;
 }
 
 export interface KanbanComment {
@@ -461,6 +506,7 @@ export interface KanbanComment {
   author: string;
   body: string;
   created_at: string | null;
+  created_at_ts?: number;
 }
 
 /** The most recent run that left a summary — what the worker said it did. */
@@ -469,6 +515,66 @@ export interface KanbanRun {
   outcome: string | null;
   status: string | null;
   ended_at: string | null;
+}
+
+/** One `task_runs` row — an attempt (desktop shape; epoch seconds). */
+export interface KanbanRunRow {
+  id: number;
+  task_id: string;
+  profile: string | null;
+  step_key: string | null;
+  status: string;
+  started_at: number;
+  ended_at: number | null;
+  outcome: string | null;
+  summary: string | null;
+  error: string | null;
+  last_heartbeat_at: number | null;
+  metadata: unknown;
+}
+
+export interface KanbanEvent {
+  id: number;
+  task_id: string;
+  kind: string;
+  payload: unknown;
+  created_at: number;
+  run_id: number | null;
+}
+
+export interface KanbanDiagnostic {
+  kind: string;
+  severity: 'warning' | 'error' | 'critical' | string;
+  title: string;
+  detail: string;
+  count?: number;
+  first_seen_at?: number;
+  last_seen_at?: number;
+  actions?: { kind: string; label: string; [k: string]: unknown }[];
+  [k: string]: unknown;
+}
+
+/** Attachment metadata only — the PC's file path never leaves the PC. */
+export interface KanbanAttachment {
+  id: number;
+  task_id: string;
+  filename: string;
+  content_type: string | null;
+  size: number;
+  uploaded_by: string | null;
+  created_at: number;
+}
+
+/** `GET /v1/kanban/{board}/{task}/log` — the tail of the worker's log. */
+export interface KanbanLog {
+  board: string;
+  task_id: string;
+  /** False for a card that never ran (not an error). */
+  exists: boolean;
+  size_bytes: number;
+  content: string;
+  /** True when `content` is only the end of a longer log. */
+  truncated: boolean;
 }
 
 export interface KanbanTaskRef {
@@ -493,6 +599,19 @@ export interface KanbanTaskDetail {
   parents: KanbanTaskRef[];
   children: KanbanTaskRef[];
   columns: string[];
+  /** Desktop sections (see `KanbanPage.desktop`); absent from an older bridge. */
+  desktop?: boolean;
+  /** Newest ≤200 events, oldest first. */
+  events?: KanbanEvent[];
+  /** Newest ≤100 runs, oldest first. */
+  runs?: KanbanRunRow[];
+  diagnostics?: KanbanDiagnostic[];
+  attachments?: KanbanAttachment[];
+  links?: { parents: string[]; children: string[] };
+  link_tasks?: KanbanTaskRef[];
+  child_results?: (KanbanTaskRef & { latest_summary: string | null; result: string | null })[];
+  /** Sections the PC could not read (the rest is still valid), e.g. `['attachments']`. */
+  degraded?: string[];
 }
 
 export interface PairCompleteRequest {

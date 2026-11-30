@@ -9,6 +9,12 @@ What the phone gets is the card list per status (id/title/status/assignee/priori
 parent/child and comment counts) and, for one card, its title, body, the last run's summary and
 the comment timeline — enough to follow work without being able to change it.
 
+On top of that projection ``boards_desktop.py`` adds the fields Hermes Desktop's own board shows
+(latest summary, run clock, progress, diagnostics, events, runs, attachments), computed by the
+same public ``hermes_cli.kanban_db`` functions. It is strictly additive and fail-soft: where
+Hermes is not importable or its schema is unknown, the response is exactly the projection above
+(``desktop: false``), and none of the older fields ever change type or disappear.
+
 Degradation rule: a board whose schema is broken (older/foreign file, half-written db) reads as an
 EMPTY list, not a 500 — the phone asks for a glance, and a broken board must not take the screen
 down. A board that does not exist at all is a 404, because "no such board" is a different fact.
@@ -23,7 +29,12 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+try:                      # loaded as ``phone_bridge.boards``
+    from . import boards_desktop
+except ImportError:       # loaded from the file directly (unit tests)
+    import boards_desktop  # type: ignore[no-redef]
 
 # The dispatcher's own status vocabulary (hermes_cli.kanban_db.VALID_STATUSES). Kept as a literal
 # so reading a board never drags the gateway's Python package into the bridge.
@@ -33,6 +44,8 @@ COLUMN_ORDER = ("triage", "todo", "ready", "running", "review", "blocked", "sche
 SORT = "t.priority DESC, t.created_at ASC, t.id ASC"
 DEFAULT_LIMIT = 300
 MAX_LIMIT = 1000
+LOG_DEFAULT_TAIL = 16 * 1024
+LOG_MAX_TAIL = 64 * 1024
 BODY_CHARS = 8000
 COMMENT_CHARS = 4000
 MAX_COMMENTS = 200
@@ -120,6 +133,8 @@ def _connect(db: Path) -> sqlite3.Connection:
         # touching the directory. Only reachable when nobody has the board open.
         conn = sqlite3.connect(f"{uri}&immutable=1", uri=True, timeout=2.0)
     conn.row_factory = sqlite3.Row
+    # One cell with invalid UTF-8 must not take the whole listing down (the dispatcher's own rule).
+    conn.text_factory = lambda raw: raw.decode("utf-8", errors="replace")
     conn.execute("PRAGMA query_only=ON")
     return conn
 
@@ -278,14 +293,37 @@ def read_board(home: Optional[Path] = None, board: Optional[str] = None, status:
                 "columns": list(COLUMN_ORDER)}
     slug, db = resolved
     items, counts = _rows(db, wanted_status, cap)
-    return {
+    page: dict[str, Any] = {
         "boards": list_boards(home),
         "board": slug,
         "status": wanted_status,
         "items": items,
         "counts": counts,
         "columns": list(COLUMN_ORDER),
+        "desktop": False,
+        "now": int(datetime.now(tz=timezone.utc).timestamp()),
+        "tenants": [],
+        "assignees": sorted({i["assignee"] for i in items if i["assignee"]}),
+        "latest_event_id": None,
     }
+    extras = _desktop(db, lambda conn: boards_desktop.board_extras(conn, items))
+    if extras is not None:
+        cards = extras.pop("cards")
+        for item in items:
+            for key, value in cards.get(item["id"], {}).items():
+                item.setdefault(key, value)   # the older fields keep their name AND type
+        page.update(extras)
+        page["desktop"] = True
+    return page
+
+
+def _desktop(db: Path, fn: Callable[[sqlite3.Connection], Optional[dict[str, Any]]]) -> Optional[dict[str, Any]]:
+    """Run a ``boards_desktop`` step on its own read-only connection; any failure means "no parity"."""
+    try:
+        with closing(_connect(db)) as conn:
+            return fn(conn)
+    except Exception:
+        return None
 
 
 def _related(conn: sqlite3.Connection, sql: str, key: str) -> list[dict[str, Any]]:
@@ -326,7 +364,7 @@ def read_task(home: Optional[Path], board: str, task_id: str) -> dict[str, Any]:
             comments = [
                 {"id": _int(r["id"]), "author": str(r["author"] or ""),
                  "body": _clip(r["body"], COMMENT_CHARS)[0] or "",
-                 "created_at": _iso(r["created_at"])}
+                 "created_at": _iso(r["created_at"]), "created_at_ts": _int(r["created_at"])}
                 for r in conn.execute(
                     "SELECT id, author, body, created_at FROM task_comments"
                     " WHERE task_id = ? ORDER BY created_at ASC, id ASC LIMIT ?",
@@ -344,5 +382,68 @@ def read_task(home: Optional[Path], board: str, task_id: str) -> dict[str, Any]:
     if run_row is not None:
         last_run = {"summary": str(run_row["summary"] or ""), "outcome": _text(run_row["outcome"]),
                     "status": _text(run_row["status"]), "ended_at": _iso(run_row["ended_at"])}
-    return {"board": slug, "task": task, "last_run": last_run, "comments": comments,
-            "parents": parents, "children": children, "columns": list(COLUMN_ORDER)}
+    detail: dict[str, Any] = {"board": slug, "task": task, "last_run": last_run, "comments": comments,
+                              "parents": parents, "children": children, "columns": list(COLUMN_ORDER),
+                              "desktop": False}
+    extras = _desktop(db, lambda conn: boards_desktop.task_extras(conn, task_id))
+    if extras is not None:
+        for key, value in extras.pop("task").items():
+            task.setdefault(key, value)       # the older fields keep their name AND type
+        for key, value in extras.items():
+            detail.setdefault(key, value)
+        detail["desktop"] = True
+    return detail
+
+
+def read_log(home: Optional[Path], board: str, task_id: str, tail: Any = None) -> dict[str, Any]:
+    """The tail of a card's worker log (``<board>/logs/<task>.log``), at most ``LOG_MAX_TAIL`` bytes.
+
+    A card that never ran has no log: ``exists: false`` and empty content, not an error. The absolute
+    path is never returned.
+    """
+    task_id = (task_id or "").strip()
+    if not valid_task_id(task_id):
+        raise Rejected(400, "VALIDATION_ERROR", "task id looks wrong")
+    if tail is None or str(tail).strip() == "":
+        cap = LOG_DEFAULT_TAIL
+    else:
+        try:
+            cap = int(str(tail).strip())
+        except ValueError:
+            raise Rejected(400, "VALIDATION_ERROR", "tail must be an integer") from None
+        if cap < 1:
+            raise Rejected(400, "VALIDATION_ERROR", "tail must be positive")
+        cap = min(cap, LOG_MAX_TAIL)
+    resolved = resolve_board(home, board)
+    if resolved is None:
+        raise Rejected(404, "KANBAN_BOARD_NOT_FOUND", "no such kanban board on the PC")
+    slug, db = resolved
+    try:
+        with closing(_connect(db)) as conn:
+            found = conn.execute("SELECT 1 FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    except sqlite3.Error as e:
+        raise Rejected(503, "KANBAN_BOARD_UNREADABLE", f"the PC could not read this board: {e}") from None
+    if found is None:
+        raise Rejected(404, "KANBAN_TASK_NOT_FOUND", "no such task on this board")
+    out: dict[str, Any] = {"board": slug, "task_id": task_id, "exists": False, "size_bytes": 0,
+                           "content": "", "truncated": False}
+    logs = (db.parent / "logs").resolve()
+    path = (logs / f"{task_id}.log").resolve()
+    if path.parent != logs or not path.is_file():
+        return out
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            cut = size > cap
+            if cut:
+                f.seek(size - cap)
+            raw = f.read(cap)
+    except OSError:
+        return out
+    text = raw.decode("utf-8", errors="replace")
+    if cut:
+        # The window starts mid-line (maybe mid-character): drop the stub up to the first newline.
+        nl = text.find("\n")
+        text = text[nl + 1:] if 0 <= nl < len(text) - 1 else text
+    out.update({"exists": True, "size_bytes": size, "content": text, "truncated": cut})
+    return out
