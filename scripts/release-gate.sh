@@ -23,6 +23,8 @@ STEPS=(
   "test:release-scripts|node --test scripts/release-scripts.test.mjs"
   # Server-side transcript mapping (state.db rows -> what the phone renders). stdlib only.
   "test:server-display|python3 server/phone_bridge/display_test.py"
+  # Audio attachment -> 🎙 text + VoiceCorpus copy (fake STT, stand-in corpus; stdlib only).
+  "test:server-voice|python3 server/phone_bridge/voice_test.py"
   "test:server-artifacts|python3 server/phone_bridge/artifacts_test.py"
   # Git view of a project folder: read-only status/diff (throwaway repos built with the real git).
   "test:server-git|python3 server/phone_bridge/gitview_test.py"

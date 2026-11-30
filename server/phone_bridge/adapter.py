@@ -70,6 +70,7 @@ try:
     from . import search as phone_search
     from . import theme_sync as phone_themes
     from . import themes as phone_theme_catalog
+    from . import voice as phone_voice
 except ImportError:  # loaded as a top-level module (tests)
     import approvals as phone_approvals  # type: ignore[no-redef]
     import artifacts as phone_artifacts  # type: ignore[no-redef]
@@ -84,6 +85,7 @@ except ImportError:  # loaded as a top-level module (tests)
     import search as phone_search  # type: ignore[no-redef]
     import theme_sync as phone_themes  # type: ignore[no-redef]
     import themes as phone_theme_catalog  # type: ignore[no-redef]
+    import voice as phone_voice  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
 
@@ -716,6 +718,9 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         # Decisions the phone can answer with a tap (exec approval / slash confirm / clarify).
         self._approvals = phone_approvals.ApprovalQueue()
         self._chat_projects = ChatProjects(Path(extra.get("projects_path") or self._bridge_home / "projects.json"))
+        # Audio attachments reach the session as text (STT here); the audio itself is archived in
+        # VoiceCorpus. No corpus configured = no archive, the transcript still works.
+        self._voice = phone_voice.Voice(extra.get("voice_corpus") or _secret("VOICE_CORPUS_DIR", "") or None)
         # T16: tus uploads
         mate_data = Path(extra.get("mate_data") or os.path.expanduser("~/mate-data"))
         self._uploads = UploadStore(self._bridge_home, mate_data)
@@ -2355,6 +2360,65 @@ load(); setInterval(load, 1500);
             media.append(cached)
         return text, cmid or uuid.uuid4().hex, media, voice
 
+    def _spawn_inbound(self, chat_id: str, source: Any, text: str, msg_id: str, media: list[Any],
+                       raw: dict[str, Any]) -> None:
+        """Hand a phone message to the gateway on a background task, so the POST answers 202 at once.
+
+        Audio parts are turned into text first (``_voice_to_text``): STT can take a long time for a
+        long recording, and the session must receive the words, not the file.
+        """
+        async def run() -> None:
+            nonlocal text, media, raw
+            if any(getattr(m, "kind", "") == "audio" for m in media):
+                text, media, raw = await self._voice_to_text(chat_id, text, media, raw)
+            await self.handle_message(self._event(source, text, msg_id, media, raw))
+
+        asyncio.create_task(run(), name=f"phone-inbound-{msg_id[:8]}")
+
+    async def _voice_to_text(self, chat_id: str, text: str, media: list[Any],
+                             raw: dict[str, Any]) -> tuple[str, list[Any], dict[str, Any]]:
+        """Replace each audio attachment by ``🎙 <transcript>`` in the message text.
+
+        The gateway receives TEXT, with the file as a ``[audio 'x' saved at: …]`` link instead of an
+        audio ``media_urls`` entry: a TEXT event carrying ``audio/*`` media is transcribed AGAIN by the
+        gateway (``_event_media_is_stt_input``), and an AUDIO event gets its "transcribe it yourself"
+        note. When STT fails the stub line is prepended and the audio stays attached as before, so the
+        message is never lost. The audio copy goes to VoiceCorpus either way.
+        """
+        live_id = uuid.uuid4().hex[:12]
+        try:
+            await self._live(chat_id, live_id, f"{phone_voice.MARK} расшифровываю запись…")
+        except Exception as e:  # a status line is a courtesy
+            logger.debug("[phone] voice status line failed: %s", e)
+        blocks: list[str] = []
+        kept: list[Any] = []
+        files: list[str] = []
+        try:
+            for m in media:
+                if getattr(m, "kind", "") != "audio":
+                    kept.append(m)
+                    continue
+                note = await asyncio.to_thread(self._voice.process, m.path, m.display_name)
+                blocks.append(note.text)
+                if note.ok:
+                    files.append(m.path)
+                    try:
+                        blocks.append(m.context_note())
+                    except Exception:   # credential_files moved: same line, hand-made
+                        blocks.append(f"[audio '{m.display_name}' saved at: {m.path}]")
+                else:
+                    kept.append(m)      # no transcript: the gateway still gets the file
+        except Exception as e:  # nothing here may cost the user their message
+            logger.warning("[phone] voice handling crashed, passing the attachment through: %s", e)
+            return text, media, raw
+        finally:
+            try:
+                await self._live(chat_id, live_id, None)
+            except Exception:
+                pass
+        full = "\n".join(p for p in [text, *blocks] if p)
+        return full, kept, ({**raw, "voiceFiles": files} if files else raw)
+
     @staticmethod
     def _event(source: Any, text: str, msg_id: str, media: list[Any], raw: dict[str, Any]) -> MessageEvent:
         kinds = [m.kind for m in media]
@@ -2385,8 +2449,7 @@ load(); setInterval(load, 1500);
         slug = self._chat_projects.chat(chat_id)
         if slug:
             await self._remember_project_session(source, slug)
-        event = self._event(source, text, msg_id, media, {"device": device_id})
-        asyncio.create_task(self.handle_message(event), name=f"phone-inbound-{msg_id[:8]}")
+        self._spawn_inbound(chat_id, source, text, msg_id, media, {"device": device_id})
         self._wake.set()
         return web.json_response({"accepted": True, "chatId": chat_id, "messageId": msg_id}, status=202)
 
@@ -2464,8 +2527,7 @@ load(); setInterval(load, 1500);
         err = await self._bind_route(source, sid)
         if err:
             return self._err(503, "BIND_FAILED", f"could not attach to the session: {err}")
-        event = self._event(source, text, msg_id, media, {"device": device_id, "session": sid})
-        asyncio.create_task(self.handle_message(event), name=f"phone-inbound-{msg_id[:8]}")
+        self._spawn_inbound(chat_id, source, text, msg_id, media, {"device": device_id, "session": sid})
         self._wake.set()
         return web.json_response({"accepted": True, "sessionId": sid, "chatId": chat_id, "messageId": msg_id},
                                  status=202)

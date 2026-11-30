@@ -47,6 +47,28 @@ _VISION_FALLBACK_RE = re.compile(
     r"\[The user sent an? [^\[\]]*?image_url:\s*([^\]\s]+)\s*\]", re.IGNORECASE
 )
 
+# Voice. The bridge sends ``🎙 <transcript>`` itself (voice.py); these are the other ways a voice
+# message lands in a row — the gateway's own notes for voice/audio events — and each must read as a
+# 🎙 line of text, never as an empty bubble with a player.
+VOICE_MARK = "🎙"
+_VOICE_NOTES = (
+    # (pattern, label, group of the file path, group of the duration)
+    # the gateway's STT failed, the file is still there
+    (re.compile(r"\[voice message could not be transcribed automatically; the audio is available at:\s*([^\]\n]+?)\s*\]"),
+     "не удалось расшифровать, файл приложен", 1, None),
+    # STT switched off: [The user sent a voice message: /path (duration: 0:42)]
+    (re.compile(r"\[The user sent a voice message:\s*([^\]\n]+?)(?:\s*\(duration:\s*([^)\]]+)\))?\s*\]"),
+     "голосовое", 1, 2),
+    # speech-to-text returned no words
+    (re.compile(r"\[The user sent a voice message but it came through empty or inaudible[^\]]*\]"),
+     "речь не распознана", None, None),
+    # media placeholder of a queued event
+    (re.compile(r"\[User sent audio:\s*([^\]\n]+?)\s*\]"), "голосовое", 1, None),
+    # AUDIO event: the gateway's "audio file attachment" note
+    (re.compile(r"\[The user sent an audio file attachment: '[^']*'\.\s*It is saved at:\s*([^\n]*?)\.\s*"
+                r"Its content is not inlined here\.[^\]]*\]"), "голосовое", 1, None),
+)
+
 _MAX_TOOL_PREVIEW = 1500
 _MAX_REASONING = 4000
 
@@ -107,6 +129,40 @@ def model_switch_notice(marker: str) -> str:
     return f"Модель переключена на {m.group(1)} ({m.group(2)})"
 
 
+def extract_voice(text: str) -> tuple[str, list[str], list[dict[str, str]]]:
+    """Pull the gateway's voice/audio notes out of *text*: (text without them, labels, media).
+
+    Labels are short Russian descriptions (``голосовое, 0:42``); media entries are audio files the
+    note pointed at, so the phone can still offer them.
+    """
+    labels: list[str] = []
+    media: list[dict[str, str]] = []
+    for pattern, label, path_group, dur_group in _VOICE_NOTES:
+        def _take(m: "re.Match[str]", label: str = label, pg: Optional[int] = path_group,
+                  dg: Optional[int] = dur_group) -> str:
+            dur = (m.group(dg) or "").strip() if dg else ""
+            labels.append(f"{label}, {dur}" if dur else label)
+            path = (m.group(pg) or "").strip() if pg else ""
+            if path:
+                media.append({"kind": "audio", "name": path.rsplit("/", 1)[-1], "path": path})
+            return ""
+        text = pattern.sub(_take, text)
+    return text, labels, media
+
+
+def voice_text(text: str, labels: list[str], media: list[dict[str, str]]) -> str:
+    """A voice message as text: ``🎙 …`` — whatever words there are, else a short description.
+
+    Rows the bridge wrote itself already start with the mark and carry the transcript; they are
+    left alone (only the file link is lifted into ``media``).
+    """
+    audio = [m for m in media if m.get("kind") == "audio"]
+    if VOICE_MARK in text or not (labels or audio):
+        return text
+    notes = [f"({l})" for l in labels] or [f"(голосовое, {audio[0]['name']})"]
+    return f"{VOICE_MARK} " + " ".join(p for p in [text.strip(), *notes] if p)
+
+
 def user_display_text(content: str, display_kind: Optional[str] = None) -> tuple[str, Optional[str], list[dict[str, str]]]:
     """(text, notice, media) for a user-role row.
 
@@ -117,8 +173,10 @@ def user_display_text(content: str, display_kind: Optional[str] = None) -> tuple
     notice = notice_text(text, display_kind)
     if notice:
         return "", notice, []
+    text, labels, voice_media = extract_voice(text)
     text, media = extract_media(text)
-    return text.strip(), None, media
+    media = voice_media + media
+    return voice_text(text, labels, media).strip(), None, media
 
 
 def parse_tool_calls(raw: Optional[str]) -> list[dict[str, str]]:

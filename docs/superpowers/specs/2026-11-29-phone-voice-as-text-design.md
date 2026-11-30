@@ -52,3 +52,31 @@
 ## Риски
 - Имя STT-функции Hermes нестабильно → обёртка fail-soft, без неё — заглушка-текст.
 - Длинные записи (> 10 мин) — STT долгий: отвечать 202 и дописывать расшифровку отдельным сообщением.
+
+## Итог VOICE-T1 (сервер)
+
+**Где аудио реально попадает в сессии (state.db, все source, read-only, 107 тыс. сообщений):**
+- Аудио-вложений пользователя в `messages` нет: ни одной user-строки с `[audio …]`/`[The user sent a voice message …]`
+  для phone/desktop. Строки с `.wav/.mp3/MEDIA:` — это речь о файлах (assistant/tool), не вложения.
+- Аудио-ссылка `MEDIA:…mp3` в тексте ассистента — одна (telegram, 2026-11-18, brief_….mp3).
+- Фраза «✅ Расшифровано: запись 22:34 — 14 символов.» — 1058 строк в phone-сессиях (+10 desktop): это Mate
+  (`src/dialog/conversation.py`) постит ТЕКСТОВОЕ уведомление о распознанной записи; аудио в нём нет. Версия с
+  `<sha>.wav (0 симв.)` (desktop, 2026-11-20) уже исправлена в Mate (метка записи вместо имени файла).
+- Голосовые ОТВЕТЫ (`send_voice` → `voice.reply`; `voice.auto_tts: true`, провайдер `mate`) в state.db не пишутся
+  вообще: в транскрипте это только текст, плеер рисует клиент. «Аудио в сессии десктопа» — это он (ядро, не этот репо).
+- Единственный путь «аудио → сессия» в этом репо: шаринг аудиофайла (multipart `file`). Шлюз для
+  `MessageType.AUDIO` STT не делает (`_event_media_is_stt_input`), агент получал английскую заметку «audio file
+  attachment … transcribe it yourself».
+
+**Сделано:** `voice.py` (STT через `tools.transcription_tools.transcribe_audio` + локальный fallback, в
+`_profile_runtime_scope`; уважает `stt.enabled`) → `adapter._spawn_inbound/_voice_to_text`; копия в VoiceCorpus
+(`ingest.py --kind phone-upload --copy`, корпус — `platforms.phone.extra.voice_corpus` или `VOICE_CORPUS_DIR`;
+не задан → без архива, расшифровка работает). `display.py`: 5 видов голосовых заметок шлюза → строка `🎙 …`.
+
+**Отступление от контракта:** файл НЕ кладётся в `media_urls`. TEXT-событие с `audio/*` в `media_urls` шлюз
+расшифровал бы второй раз (`_classify_inbound_media`), а `message_type=AUDIO` добавляет «transcribe it yourself».
+Ссылка идёт строкой `[audio 'имя' saved at: …]` в тексте (display.py поднимает её в `media[]`), путь —
+в `raw_message["voiceFiles"]`. При сбое STT файл остаётся в `media_urls`, как раньше.
+
+**Длинные записи:** STT всегда идёт в фоновой задаче, POST отвечает 202 сразу; пока идёт расшифровка, телефон
+видит `live.update` «🎙 расшифровываю запись…», в шлюз сообщение уходит, когда текст готов.

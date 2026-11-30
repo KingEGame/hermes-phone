@@ -80,5 +80,75 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(msg["toolName"], "read_file")
 
 
+class VoiceRowTests(unittest.TestCase):
+    """Voice reaches the transcript as a 🎙 line of text — never an empty bubble with a player."""
+
+    @staticmethod
+    def _row(content, rid=10):
+        return {"id": rid, "session_id": "s", "role": "user", "content": content,
+                "createdAt": None, "finish_reason": None}
+
+    def test_bridge_transcript_stays_text_and_link_becomes_media(self):
+        raw = ("🎙 привет, это проверка\n(голосовое, 0:42, memo.m4a)\n"
+               "[audio 'memo.m4a' saved at: /home/u/.hermes/cache/audio/audio_ab12.m4a]")
+        msg = display.message(self._row(raw))
+        self.assertFalse(msg["notice"])
+        self.assertEqual(msg["content"], "🎙 привет, это проверка\n(голосовое, 0:42, memo.m4a)")
+        self.assertEqual(msg["media"], [{"kind": "audio", "name": "memo.m4a",
+                                         "path": "/home/u/.hermes/cache/audio/audio_ab12.m4a"}])
+
+    def test_audio_annotation_alone_gets_the_mark(self):
+        msg = display.message(self._row("[audio 'note.ogg' saved at: /home/u/.hermes/cache/audio/a.ogg]"))
+        self.assertEqual(msg["content"], "🎙 (голосовое, note.ogg)")
+        self.assertEqual(msg["media"][0]["kind"], "audio")
+
+    def test_caption_with_audio_keeps_the_words(self):
+        msg = display.message(self._row("Послушай [audio 'n.ogg' saved at: /c/a.ogg]"))
+        self.assertTrue(msg["content"].startswith("🎙 Послушай"))
+
+    def test_gateway_failed_stt_note(self):
+        raw = "[voice message could not be transcribed automatically; the audio is available at: /c/audio/v.ogg]"
+        msg = display.message(self._row(raw))
+        self.assertEqual(msg["content"], "🎙 (не удалось расшифровать, файл приложен)")
+        self.assertEqual(msg["media"], [{"kind": "audio", "name": "v.ogg", "path": "/c/audio/v.ogg"}])
+
+    def test_gateway_voice_message_note_with_duration(self):
+        msg = display.message(self._row("[The user sent a voice message: /c/audio/v.ogg (duration: 0:42)]"))
+        self.assertEqual(msg["content"], "🎙 (голосовое, 0:42)")
+        self.assertEqual(msg["media"][0]["path"], "/c/audio/v.ogg")
+
+    def test_gateway_empty_stt_sentinel(self):
+        raw = ("[The user sent a voice message but it came through empty or inaudible — speech-to-text "
+               "returned no words. Do not guess at the content; ask the user to resend or type it out.]")
+        msg = display.message(self._row(raw))
+        self.assertEqual(msg["content"], "🎙 (речь не распознана)")
+        self.assertEqual(msg["media"], [])
+
+    def test_gateway_audio_file_attachment_note(self):
+        raw = ("[The user sent an audio file attachment: 'v.ogg'. It is saved at: /c/audio/v.ogg. "
+               "Its content is not inlined here. If the user's request involves what the audio contains, "
+               "transcribe or process it yourself — for example by passing the path to a transcription or "
+               "media tool — instead of asking the user to describe it. Only ask what to do with it if "
+               "their intent is genuinely unclear.]\n\nчто тут?")
+        msg = display.message(self._row(raw))
+        self.assertEqual(msg["content"], "🎙 что тут? (голосовое)")
+        self.assertEqual(msg["media"], [{"kind": "audio", "name": "v.ogg", "path": "/c/audio/v.ogg"}])
+
+    def test_stt_failure_stub_with_gateway_file_note_is_not_doubled(self):
+        raw = ("[The user sent an audio file attachment: 'v.ogg'. It is saved at: /c/audio/v.ogg. "
+               "Its content is not inlined here. Only ask what to do with it if their intent is genuinely unclear.]"
+               "\n\n🎙 (не удалось расшифровать, файл приложен)\n(голосовое, v.ogg)")
+        msg = display.message(self._row(raw))
+        self.assertEqual(msg["content"].count("🎙"), 1)
+        self.assertIn("не удалось расшифровать", msg["content"])
+        self.assertEqual(len(msg["media"]), 1)
+
+    def test_plain_and_image_rows_untouched(self):
+        self.assertEqual(display.message(self._row("Привет"))["content"], "Привет")
+        img = display.message(self._row("Смотри [image 'a.png' saved at: /c/images/a.png]"))
+        self.assertEqual(img["content"], "Смотри")
+        self.assertNotIn("🎙", img["content"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
