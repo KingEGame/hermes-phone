@@ -1068,6 +1068,87 @@ async def main() -> int:
             check("worker log of an unknown board -> 404", log_board.status == 404, str(log_board.status))
             check("kanban desktop payload never wrote the board", rdb.read_bytes() == rbytes)
 
+            # ---- kanban writes: comment / status / create / assignees go through `hermes kanban` (the stub
+            # CLI from the cron block logs its argv) — the board file itself is never touched. ----
+            ws_k = await http.ws_connect(f"{base}/v1/ws")
+            await ws_k.send_json({"type": "client.hello", "sessions": [], "token": tok})
+            await ws_k.receive_json(timeout=5); await ws_k.receive_json(timeout=5)
+            os.environ["PHONE_BRIDGE_HERMES_BIN"] = str(stub)
+            kcalls_before = len(calls.read_text().splitlines())
+            for verb_path, body_k in (("t_smoke_todo/comment", {"body": "x"}), ("t_smoke_todo/status", {"to": "ready"}),
+                                      ("tasks", {"title": "x"})):
+                anon_k = await http.post(f"{base}/v1/kanban/smoke-board/{verb_path}", json=body_k)
+                check(f"kanban write {verb_path} requires a paired device", anon_k.status == 401, str(anon_k.status))
+            anon_as = await http.get(f"{base}/v1/kanban/assignees")
+            check("kanban assignees requires a paired device", anon_as.status == 401, str(anon_as.status))
+            check("unauthenticated kanban writes ran nothing", len(calls.read_text().splitlines()) == kcalls_before)
+
+            kc = await http.post(f"{base}/v1/kanban/smoke-board/t_smoke_todo/comment", headers=H,
+                                 json={"body": "--looks like a flag"})
+            kc_res = await kc.json()
+            check("comment runs `hermes kanban comment` with the text after `--`",
+                  kc.status == 200 and kc_res["ok"] is True
+                  and calls.read_text().splitlines()[-1]
+                  == "kanban --board smoke-board comment --author phone t_smoke_todo -- --looks like a flag",
+                  calls.read_text().splitlines()[-1])
+            kev, _ = await wait_event(ws_k, lambda e: e["type"] == "kanban.changed")
+            check("a successful write tells every phone via kanban.changed",
+                  bool(kev) and kev["board"] == "smoke-board" and kev["taskId"] == "t_smoke_todo", str(kev))
+            ks = await (await http.post(f"{base}/v1/kanban/smoke-board/t_smoke_todo/status", headers=H,
+                                        json={"to": "ready"})).json()
+            check("todo -> ready runs promote",
+                  ks["ok"] is True and ks["from"] == "todo" and ks["to"] == "ready"
+                  and calls.read_text().splitlines()[-1] == "kanban --board smoke-board promote t_smoke_todo",
+                  calls.read_text().splitlines()[-1])
+            kcalls_locked = len(calls.read_text().splitlines())
+            for locked in ("review", "running", "scheduled"):
+                lk = await http.post(f"{base}/v1/kanban/smoke-board/t_smoke_todo/status", headers=H, json={"to": locked})
+                lk_body = await lk.json()
+                check(f"moving a card into '{locked}' -> 409", lk.status == 409
+                      and lk_body["error"]["code"] == "KANBAN_STATUS_LOCKED", f"{lk.status} {lk_body}")
+            check("locked moves never reached the CLI", len(calls.read_text().splitlines()) == kcalls_locked)
+            for bad_status, bad_json in (("t_ghost", {"to": "done"}), ("t_smoke_todo", {"to": "flying"}),
+                                         ("t_smoke_todo", {})):
+                bs = await http.post(f"{base}/v1/kanban/smoke-board/{bad_status}/status", headers=H, json=bad_json)
+                check(f"bad status request {bad_status}/{bad_json} -> 404/400",
+                      bs.status == (404 if bad_status == "t_ghost" else 400), str(bs.status))
+            flag_id = await http.post(f"{base}/v1/kanban/smoke-board/--help/comment", headers=H, json={"body": "x"})
+            check("a task id that looks like a flag -> 400", flag_id.status == 400, str(flag_id.status))
+            ghost_board = await http.post(f"{base}/v1/kanban/ghost/t_smoke_todo/comment", headers=H, json={"body": "x"})
+            check("comment on an unknown board -> 404", ghost_board.status == 404, str(ghost_board.status))
+            empty_c = await http.post(f"{base}/v1/kanban/smoke-board/t_smoke_todo/comment", headers=H, json={"body": " "})
+            check("an empty comment -> 400", empty_c.status == 400, str(empty_c.status))
+            not_json = await http.post(f"{base}/v1/kanban/smoke-board/t_smoke_todo/comment", headers=H, data=b"{oops")
+            check("a body that is not JSON -> 400", not_json.status == 400, str(not_json.status))
+            kn = await (await http.post(f"{base}/v1/kanban/smoke-board/tasks", headers=H,
+                                        json={"title": "From the phone", "body": "details", "assignee": "mate-dev",
+                                              "priority": 7, "parent": "t_smoke_done"})).json()
+            check("create runs `hermes kanban create` with every field",
+                  kn["ok"] is True and calls.read_text().splitlines()[-1]
+                  == "kanban --board smoke-board create --json --created-by=phone --body=details --assignee=mate-dev "
+                     "--priority=7 --parent=t_smoke_done -- From the phone", calls.read_text().splitlines()[-1])
+            no_title = await http.post(f"{base}/v1/kanban/smoke-board/tasks", headers=H, json={"title": ""})
+            check("create without a title -> 400", no_title.status == 400, str(no_title.status))
+            assignee_stub = tmp / "hermes-assignees"
+            assignee_stub.write_text("#!/bin/sh\necho '[{\"name\": \"mate-dev\", \"on_disk\": true, \"counts\": {}}]'\n",
+                                     "utf-8")
+            os.chmod(assignee_stub, 0o755)
+            os.environ["PHONE_BRIDGE_HERMES_BIN"] = str(assignee_stub)
+            asg = await (await http.get(f"{base}/v1/kanban/assignees", headers=H)).json()
+            check("assignees come from the CLI", asg["ok"] is True and [i["name"] for i in asg["items"]] == ["mate-dev"],
+                  str(asg))
+            os.environ["PHONE_BRIDGE_HERMES_BIN"] = str(stub_fail)
+            await wait_event(ws_k, lambda e: False, timeout=0.5)  # drain the changes announced above
+            kf = await http.post(f"{base}/v1/kanban/smoke-board/t_smoke_todo/comment", headers=H, json={"body": "x"})
+            kf_res = await kf.json()
+            check("a CLI refusal is ok=false with its own words and no kanban.changed",
+                  kf.status == 200 and kf_res["ok"] is False and "not found" in kf_res["stdout_tail"], str(kf_res))
+            stray, _ = await wait_event(ws_k, lambda e: e["type"] == "kanban.changed", timeout=0.6)
+            check("no kanban.changed after a refused action", stray is None, str(stray))
+            os.environ["PHONE_BRIDGE_HERMES_BIN"] = str(stub)
+            await ws_k.close()
+            check("kanban writes never touched the board file", kdb.read_bytes() == kbytes)
+
             empty = await http.post(f"{base}/v1/chats/{chat}/messages", headers=H, json={"text": " "})
             check("empty message rejected", empty.status == 400, str(empty.status))
             dup = await (await http.post(f"{base}/v1/chats/{chat}/messages", headers=H,

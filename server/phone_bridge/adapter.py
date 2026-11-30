@@ -64,6 +64,7 @@ try:
     from . import cronjobs as phone_cronjobs
     from . import display as message_display
     from . import gitview as phone_gitview
+    from . import kanban_actions as phone_kanban_actions
     from . import memory as phone_memory
     from . import memgraph as phone_memgraph
     from . import search as phone_search
@@ -77,6 +78,7 @@ except ImportError:  # loaded as a top-level module (tests)
     import cronjobs as phone_cronjobs  # type: ignore[no-redef]
     import display as message_display  # type: ignore[no-redef]
     import gitview as phone_gitview  # type: ignore[no-redef]
+    import kanban_actions as phone_kanban_actions  # type: ignore[no-redef]
     import memory as phone_memory  # type: ignore[no-redef]
     import memgraph as phone_memgraph  # type: ignore[no-redef]
     import search as phone_search  # type: ignore[no-redef]
@@ -787,6 +789,11 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_get("/v1/kanban", self._h_kanban)
             r.add_get("/v1/kanban/{board}/{tid}", self._h_kanban_task)
             r.add_get("/v1/kanban/{board}/{tid}/log", self._h_kanban_log)
+            # Writes go through `hermes kanban` on the PC (kanban_actions.py) — never into kanban.db.
+            r.add_get("/v1/kanban/assignees", self._h_kanban_assignees)
+            r.add_post("/v1/kanban/{board}/tasks", self._h_kanban_create)
+            r.add_post("/v1/kanban/{board}/{tid}/comment", self._h_kanban_comment)
+            r.add_post("/v1/kanban/{board}/{tid}/status", self._h_kanban_status)
             r.add_get("/v1/sessions", self._h_sessions)
             r.add_get("/v1/sessions/{sid}", self._h_session)
             r.add_get("/v1/sessions/{sid}/messages", self._h_messages)
@@ -1920,6 +1927,63 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         try:
             res = await asyncio.to_thread(phone_boards.read_log, self._home, board, tid, request.query.get("tail"))
         except phone_boards.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        return web.json_response(res)
+
+    async def _kanban_write(self, request: "web.Request", action: str, board: str, tid: Optional[str], run) -> "web.Response":
+        """Shared tail of the kanban write routes: parse JSON, run the CLI action, audit, announce.
+
+        The audit line names the action, board, card and device — never the text of a comment or a
+        body. ``kanban.changed`` goes to every connected phone after the CLI reported success.
+        """
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except ValueError:
+            return self._err(400, "VALIDATION_ERROR", "invalid JSON")
+        try:
+            res = await run(body)
+        except phone_kanban_actions.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        except phone_boards.Rejected as e:
+            return self._err(e.status, e.code, e.message)
+        card = res.get("taskId") or tid
+        logger.info("[phone] kanban %s board=%s card=%s device=%s ok=%s", action, board, card,
+                    request.get("device_id"), res.get("ok"))
+        if res.get("ok"):
+            await self._broadcast({"type": "kanban.changed", "board": board, "taskId": card, "action": action})
+        else:
+            logger.warning("[phone] kanban %s %s/%s: %s", action, board, card, (res.get("stdout_tail") or "")[-300:])
+        return web.json_response({**res, "action": action})
+
+    async def _h_kanban_comment(self, request: "web.Request") -> "web.Response":
+        """``POST /v1/kanban/{board}/{tid}/comment {body, requeue?}`` → ``hermes kanban comment``."""
+        board = str(request.match_info.get("board") or "").strip()
+        tid = str(request.match_info.get("tid") or "").strip()
+        return await self._kanban_write(request, "comment", board, tid, lambda body: phone_kanban_actions.add_comment(
+            self._home, board, tid, body))
+
+    async def _h_kanban_status(self, request: "web.Request") -> "web.Response":
+        """``POST /v1/kanban/{board}/{tid}/status {to, note?}`` → unblock/promote/block/complete/archive.
+
+        Moves into ``review``/``running``/``scheduled`` are a 409: those states belong to a worker.
+        """
+        board = str(request.match_info.get("board") or "").strip()
+        tid = str(request.match_info.get("tid") or "").strip()
+        return await self._kanban_write(request, "status", board, tid, lambda body: phone_kanban_actions.set_status(
+            self._home, board, tid, body))
+
+    async def _h_kanban_create(self, request: "web.Request") -> "web.Response":
+        """``POST /v1/kanban/{board}/tasks {title, body?, assignee?, priority?, parent?}`` → ``hermes kanban create``."""
+        board = str(request.match_info.get("board") or "").strip()
+        return await self._kanban_write(request, "create", board, None, lambda body: phone_kanban_actions.create_card(
+            self._home, board, body))
+
+    async def _h_kanban_assignees(self, request: "web.Request") -> "web.Response":
+        """``GET /v1/kanban/assignees[?board=]`` — who a new card can be given to (``hermes kanban assignees``)."""
+        board = str(request.query.get("board") or "").strip() or None
+        try:
+            res = await phone_kanban_actions.assignees(self._home, board)
+        except phone_kanban_actions.Rejected as e:
             return self._err(e.status, e.code, e.message)
         return web.json_response(res)
 

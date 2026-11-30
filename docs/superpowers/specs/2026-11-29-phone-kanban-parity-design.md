@@ -57,6 +57,28 @@
 Аргументы — списком в `create_subprocess_exec` (без shell), таймаут 30 с, ответ `{ok, stdout_tail}`; WS
 `kanban.changed {board, taskId}` после успеха. Опционально «комментарий + перезапуск» как у десктопа (requeue).
 
+**Как реализовано (P2, `server/phone_bridge/kanban_actions.py`).** Ответ каждого действия: `{ok, stdout_tail, code,
+timedOut, taskId, board, action}` — `ok` = код выхода CLI, `stdout_tail` (≤2000) — его же слова; отказ CLI = 200 с
+`ok:false`, а не 5xx (как у `/v1/cron`). Запрос: `{body, requeue?}` для комментария, `{to, note?}` для статуса,
+`{title, body?, assignee?, priority?, parent?(строка|список), triage?}` для создания.
+- Комментарий: `hermes kanban --board B comment --author phone TID -- <текст>` (≤8000). `requeue:true` — только для
+  карточки в `running` (иначе 409): после комментария `hermes kanban reclaim TID`.
+- Статус (таблица по текущему статусу карточки, читается read-only): `blocked|scheduled → ready` = `unblock`,
+  `review → ready` = `reopen-review`, `todo → ready` = `promote`, `→ blocked` = `block`, `→ done` = `complete`,
+  `→ archived` = `archive`; `note` (≤2000) идёт как `--reason=`/`--result=`/после `--`. Цели `review|running|scheduled` =
+  409 `KANBAN_STATUS_LOCKED` (без чтения доски и без запуска CLI); `todo|triage` и переходы без глагола CLI
+  (`triage → ready`, из `done`/`archived`, кроме `done → archived`) = 409 `KANBAN_STATUS_UNSUPPORTED`; тот же статус =
+  409 `KANBAN_NO_CHANGE`; неизвестное слово = 400. Правила графа (открытые родители и т.п.) решает сам CLI — его отказ
+  приходит как `ok:false`.
+- Создание: `hermes kanban --board B create --json --created-by=phone … -- <title>`; `taskId` берётся из JSON CLI.
+- `GET /v1/kanban/assignees[?board=]`: `hermes kanban assignees --json` → `{ok, items:[{name,onDisk,counts}]}`.
+- Безопасность: id (доска, карточка, исполнитель, parent) — по строгому шаблону (без ведущего `-`), свободный текст —
+  `--opt=<текст>` или после `--`; NUL запрещён; дочернему процессу не передаются `HERMES_KANBAN_*` и
+  `HERMES_DELEGATED_CHILD_CONTEXT` (иначе CLI отказывает/метит в чужую доску); `HERMES_HOME` — домашняя папка моста;
+  при `PHONE_BRIDGE_KANBAN_DIR` (тесты) CLI получает `HERMES_KANBAN_HOME` на то же дерево. Аудит в лог — действие, доска,
+  карточка, устройство, исход; текст комментария/тела в лог не пишется. WS `kanban.changed {board, taskId, action}` — всем
+  телефонам, только после `ok:true`.
+
 ### Приложение (повторяет десктоп)
 - Колонки: точка-тон, ЗАГЛАВНАЯ метка, счётчик; горизонтальный скролл, ширина колонки ~85% экрана со снапом;
   свёрнутая колонка = узкая рейка (вертикальная метка + счётчик). Running по исполнителям (lanes by profile).

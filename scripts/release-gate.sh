@@ -36,6 +36,8 @@ STEPS=(
   "test:server-cronjobs|python3 server/phone_bridge/cronjobs_test.py"
   # Kanban boards: read-only projection of <hermes home>/kanban/boards/<slug>/kanban.db.
   "test:server-boards|python3 server/phone_bridge/boards_test.py"
+  # Kanban writes (comment / move / create) via `hermes kanban`: fake CLI on PATH + a throw-away kanban home.
+  "test:server-kanban-actions|python3 server/phone_bridge/kanban_actions_test.py"
   # PC theme sync over WS: config.yaml reader + change watcher (fixture config only).
   "test:server-theme|python3 server/phone_bridge/theme_sync_test.py"
   # T16+: a release must embed the PC's real bridge root CA, never the placeholder.
