@@ -194,6 +194,14 @@ export function MemoryGraphView({
           scrollEnabled={false}
           overScrollMode="never"
           bounces={false}
+          // Pinch / drag / double tap belong to the graph on the page, never to the WebView or a parent:
+          // no page-level zoom (the viewport also says user-scalable=no), no scroll chaining.
+          scalesPageToFit={false}
+          setBuiltInZoomControls={false}
+          setDisplayZoomControls={false}
+          textZoom={100}
+          nestedScrollEnabled={false}
+          androidLayerType="hardware"
           style={styles.web}
           containerStyle={styles.web}
           testID="memory-graph-webview"

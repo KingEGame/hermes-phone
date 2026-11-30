@@ -114,7 +114,8 @@ export function reduce(state: GraphState, msg: Inbound): GraphState {
   }
 }
 
-function projectOf(doc: GraphDocument): string | null {
+/** The project a document belongs to (same rule as the RN chips). */
+export function projectOf(doc: GraphDocument): string | null {
   const meta = doc.metadata?.project;
   if (typeof meta === 'string' && meta) return meta;
   return doc.spaceContainerTag || null;

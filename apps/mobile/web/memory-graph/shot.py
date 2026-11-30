@@ -6,7 +6,7 @@
   python3 web/memory-graph/shot.py perf   [CPU_RATE]  # live-vault-sized graph (2070 docs / 11900 memories / ~28k edges)
   python3 web/memory-graph/shot.py touch  OUT.png     # pinch + pan through real touch events (CDP)
   python3 web/memory-graph/shot.py detail OUT.png     # pinch-zoom onto the forgotten (X) node and the update pair
-  python3 web/memory-graph/shot.py tap    OUT.png     # tap a node, open it through the popover -> node.tap
+  python3 web/memory-graph/shot.py tap    OUT.png     # tap a node, open it through the note card -> node.tap
 
 Needs `pip install playwright` + a Chromium (`playwright install chromium`). Dev tool, not part of `npm test`.
 """
@@ -199,7 +199,7 @@ def cmd_small(out, fixture=None):
         draw = page.evaluate("window.__draw")
         print("strokes drawn:", json.dumps(draw["stroke"], sort_keys=True))
         print("fills drawn:", json.dumps(draw["fill"], sort_keys=True))
-        legend = page.get_by_text("Legend", exact=True)
+        legend = page.get_by_text("Легенда")
         if legend.count():
             legend.first.click()
             page.wait_for_timeout(500)
@@ -345,22 +345,22 @@ def cmd_tap(out):
         send(page, {"type": "graph.data", "data": {"documents": docs}})
         page.wait_for_timeout(3000)
         cdp = page.context.new_cdp_session(page)
-        # scan the canvas with taps until the popover (its "Открыть" button) appears
+        # scan the canvas with taps until the note card (its "Открыть заметку" button) appears
         found = None
         for y in range(120, 800, 28):
             for x in range(40, 380, 28):
                 cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
                 cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
                 page.wait_for_timeout(30)
-                if page.get_by_text("Открыть", exact=True).count():
+                if page.get_by_text("Открыть заметку", exact=True).count():
                     found = (x, y)
                     break
             if found:
                 break
-        print("popover after tap at", found)
+        print("note card after tap at", found)
         page.screenshot(path=out)
         if found:
-            page.get_by_text("Открыть", exact=True).first.click()
+            page.get_by_text("Открыть заметку", exact=True).first.click()
             page.wait_for_timeout(200)
         print("out:", page.evaluate("window.__memgraph.out"), "errors", errors)
         browser.close()

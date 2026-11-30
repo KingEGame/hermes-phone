@@ -12,8 +12,10 @@ Vault → graph mapping (the one place that owns it; ``memgraph_test.py`` pins i
 * a note (session summary or owner fact)  → a document, ``id = note:<note id>``;
 * an entity the note names                → a memory of that document (hexagon),
   ``id = ent:<folded name>@note:<note id>``;
-* the same entity in other notes          → ``extends`` chain by date (newer → older), which is what
-  stitches the projects into ONE graph. Only entities in ≥ ``minShared`` notes become memories;
+* the same entity in other notes          → ``extends`` chain by date (newer → older) inside a project,
+  plus ONE bridge per pair of projects (``_chain_shared_entities``) — that stitches the projects into ONE
+  graph without hub entities drawing a line per note across the screen. Only entities in ≥ ``minShared``
+  notes become memories;
 * ``links[]`` ``replaces`` / ``supersedes`` (and a claim's ``corrected_to``) → ``updates`` new → old,
   old one ``isLatest: false`` (struck through);
 * any other ``links[]`` rel between two entities of one note → ``extends`` (rel names ride along in
@@ -605,6 +607,31 @@ def _empty(available: bool, truncated: bool = False) -> dict[str, Any]:
             "truncated": truncated}
 
 
+def _chain_shared_entities(chain: dict[str, list[dict[str, Any]]]) -> None:
+    """Stitch the copies of one entity together with a bounded number of ``extends`` lines.
+
+    A hub entity (hermes, a host name: 200+ notes) used to be chained across the whole vault by date, so
+    neighbours in the chain were often in different projects and the lines crossed the screen. Now, per entity:
+
+    * inside one project (``spaceId``) the copies form a chain between date neighbours — the phone lays a
+      project's notes out in date order, so those lines stay short;
+    * different projects are joined by ONE bridge per consecutive pair of projects (newest copy to newest
+      copy), so an entity in P projects adds P-1 long lines, not one per note.
+
+    ``chain[key]`` holds the memories oldest first; the newer one carries the relation to the older one.
+    """
+    for mems in chain.values():
+        by_space: dict[str, list[dict[str, Any]]] = {}               # insertion order = oldest project first
+        for mem in mems:
+            by_space.setdefault(mem["spaceId"], []).append(mem)
+        for group in by_space.values():
+            for older, newer in zip(group, group[1:]):
+                newer["memoryRelations"].setdefault(older["id"], "extends")
+        heads = [group[-1] for group in by_space.values()]
+        for older, newer in zip(heads, heads[1:]):
+            newer["memoryRelations"].setdefault(older["id"], "extends")
+
+
 def build_graph(notes: list[NoteRec], *, project: Optional[str] = None, min_shared: int = DEFAULT_MIN_SHARED,
                 archived: bool = True, limit_docs: int = MAX_DOCS,
                 max_bytes: int = MAX_RESPONSE_BYTES) -> dict[str, Any]:
@@ -695,9 +722,7 @@ def build_graph(notes: list[NoteRec], *, project: Optional[str] = None, min_shar
             "memories": list(mems.values()),
         })
 
-    for key, mems in chain.items():                                  # same entity across notes → extends
-        for older, newer in zip(mems, mems[1:]):
-            newer["memoryRelations"].setdefault(older["id"], "extends")
+    _chain_shared_entities(chain)
 
     docs.reverse()                                                   # newest first
     sizes = [len(_dump(d).encode("utf-8")) + 1 for d in docs]

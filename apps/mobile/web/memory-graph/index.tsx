@@ -1,45 +1,24 @@
 import { Component, useCallback, useEffect, useMemo, useReducer, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { DEFAULT_COLORS, MemoryGraph, type GraphApiDocument, type MemoryGraphLabels } from '@supermemory/memory-graph';
-import {
-  INITIAL_STATE,
-  parseInbound,
-  plural,
-  reduce,
-  serialize,
-  visibleDocuments,
-  visibleHighlight,
-  type Outbound,
-} from './protocol';
+import { DEFAULT_COLORS } from '@supermemory/memory-graph';
+import { GraphView, type ViewApi, type ViewPerf } from './GraphView';
+import { INITIAL_STATE, parseInbound, reduce, serialize, visibleDocuments, visibleHighlight, type Outbound } from './protocol';
 
 declare global {
   interface Window {
     ReactNativeWebView?: { postMessage(data: string): void };
-    /** Debug / test surface: `receive` feeds a message in, `out` records what went to the app. */
-    __memgraph?: { receive(raw: unknown): void; out: Outbound[] };
+    /**
+     * Debug / test surface: `receive` feeds a message in, `out` records what went to the app, `view` is the
+     * graph view's API (fit / zoomBy / zoom / counts) and `perf` the timings of the last data load.
+     */
+    __memgraph?: { receive(raw: unknown): void; out: Outbound[]; view?: ViewApi; perf?: ViewPerf };
   }
 }
 
-// The package's own palette, unchanged (owner: "like Supermemory"). Pinned explicitly so a theme variable
-// leaking into the page can never recolour the graph.
+// The package's own palette in its "console" look (blue hexagons, note cards, red / green frames). The canvas
+// is `variant="console"` (see GraphView.tsx): `consumer` colours by connected components of the relations,
+// and hub entities glue the whole vault into one component = one colour.
 const COLORS = DEFAULT_COLORS;
-
-// Only the strings the package lets us override; the legend's own captions stay as upstream ships them.
-const LABELS: MemoryGraphLabels = {
-  documentGroup: 'Заметки',
-  documentTypeFallback: 'заметка',
-  documentSourceEdge: 'Источник заметки',
-  documentToMemoryEdge: 'Заметка → факт',
-  memoryCount: (n) => `${n} ${plural(n, 'факт', 'факта', 'фактов')}`,
-  documentIdLabel: 'Заметка',
-  viewDocument: 'Открыть',
-  goToDocument: 'К заметке',
-  nextDocument: 'Далее',
-  previousDocument: 'Назад',
-  showMemory: 'К факту',
-  loadingMoreDocuments: (n) => `Загрузка… (${n})`,
-  emptyGraph: 'В памяти пока пусто',
-};
 
 const outbox: Outbound[] = [];
 
@@ -94,17 +73,21 @@ function App() {
   const docs = useMemo(() => visibleDocuments(state), [state.data, state.projects]);
   const highlight = useMemo(() => visibleHighlight(state, docs), [state.highlight, docs]);
   const onOpenDocument = useCallback((id: string) => post({ type: 'node.tap', id }), []);
+  const onReady = useCallback((view: ViewApi) => {
+    if (window.__memgraph) window.__memgraph.view = view;
+  }, []);
+  const onPerf = useCallback((perf: ViewPerf) => {
+    if (window.__memgraph) window.__memgraph.perf = perf;
+  }, []);
 
   return (
-    <MemoryGraph
-      variant="consumer"
-      documents={docs as unknown as GraphApiDocument[]}
-      isLoading={state.data === null}
-      colors={COLORS}
-      labels={LABELS}
-      highlightDocumentIds={highlight}
-      highlightsVisible={highlight.length > 0}
+    <GraphView
+      documents={docs}
+      loading={state.data === null}
+      highlight={highlight}
       onOpenDocument={onOpenDocument}
+      onReady={onReady}
+      onPerf={onPerf}
     />
   );
 }

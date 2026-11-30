@@ -85,6 +85,17 @@ describe('memory-graph.html bundle', () => {
     assert.match(html, /background:#0f1419/);
   });
 
+  it('is the console look with the page\'s own gestures: console variant, zoom buttons, double tap, no page zoom', () => {
+    assert.ok(html.includes('variant:"console"'), 'GraphCanvas is not painted as the console variant');
+    assert.doesNotMatch(html, /variant:"consumer"/, 'consumer variant colours by connected component: hubs glue everything into one colour');
+    for (const id of ['zoom-in', 'zoom-out', 'zoom-fit']) {
+      assert.ok(html.includes(`data-testid":"${id}"`), `button missing: ${id}`);
+    }
+    assert.match(html, /<meta name="viewport"[^>]*maximum-scale=1[^>]*user-scalable=no/);
+    assert.match(html, /touch-action:none/);
+    assert.ok(html.includes('"touchend"') && html.includes('"touchstart"'), 'double-tap listeners missing');
+  });
+
   it('is fresh: rebuilding from web/memory-graph reproduces the committed file byte for byte', () => {
     const dir = mkdtempSync(join(tmpdir(), 'memgraph-build-'));
     try {

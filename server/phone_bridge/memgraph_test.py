@@ -196,18 +196,48 @@ class MappingTests(FixtureCase):
         redis_only = {m["memory"].lower() for d in self.graph(min_shared=5)["documents"] for m in d["memories"]}
         self.assertEqual(redis_only, {"redis"})              # Redis lives in 5 notes (a1 b1 c1 u1 old1)
 
-    def test_same_entity_chains_across_notes_by_date_as_extends(self):
+    def test_same_entity_chains_by_date_inside_a_project_and_bridges_between_projects(self):
         docs = docs_by_id(self.graph())
         by_note = {nid: mem_by_name(docs[f"note:{nid}"], "Redis" if nid != "b1" else "redis")
                    for nid in ("old1", "a1", "b1", "u1", "c1")}
-        # chain (oldest → newest): old1 → a1 → b1 → u1 → c1; the newer carries the relation to the older
-        order = ["old1", "a1", "b1", "u1", "c1"]
-        for older, newer in zip(order, order[1:]):
-            self.assertEqual(by_note[newer]["memoryRelations"].get(by_note[older]["id"]), "extends",
-                             f"{newer} should extend {older}")
+        # alpha holds old1 → a1 (date neighbours inside the project; the newer carries the relation)
+        self.assertEqual(by_note["a1"]["memoryRelations"], {by_note["old1"]["id"]: "extends"})
+        # one bridge per consecutive pair of projects (alpha → beta → user → gamma), newest copy to newest copy
+        self.assertEqual(by_note["b1"]["memoryRelations"].get(by_note["a1"]["id"]), "extends")   # (+ its in-note link)
+        self.assertEqual(by_note["u1"]["memoryRelations"], {by_note["b1"]["id"]: "extends"})
+        self.assertEqual(by_note["c1"]["memoryRelations"], {by_note["u1"]["id"]: "extends"})
         self.assertEqual(by_note["old1"]["memoryRelations"], {})
         # name matching is case-insensitive: b1's "redis" is the same entity as "Redis"
         self.assertEqual(by_note["b1"]["id"], "ent:redis@note:b1")
+
+    def test_hub_entity_adds_one_bridge_per_project_pair_not_one_line_per_note(self):
+        hub = self.root.parent / "hub"
+        spaces = {"p1": ("2026-10-01", "2026-10-05"), "p2": ("2026-10-02", "2026-10-08"),
+                  "p3": ("2026-10-03", "2026-10-09")}
+        for proj, dates in spaces.items():
+            for n, date in enumerate(dates):
+                path = hub / "projects" / proj / "sessions" / f"s{n}.md"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(note(f"{proj}-{n}", project=proj, date=date, extra=ents(("Hub", "service"))),
+                                encoding="utf-8")
+        g = memgraph.graph(hub)
+        mems = {m["id"]: (d["spaceContainerTag"], m) for d in g["documents"] for m in d["memories"]}
+        self.assertEqual(len(mems), 6)
+        within, across = 0, 0
+        for space, mem in mems.values():
+            for target in mem["memoryRelations"]:
+                if mems[target][0] == space:
+                    within += 1
+                else:
+                    across += 1
+        self.assertEqual(within, 3)                       # one per project: its 2 copies, date neighbours
+        self.assertEqual(across, 2)                       # P-1 bridges for P=3 projects
+        self.assertEqual(g["stats"]["edges"]["extends"], 5)   # the old global date chain also had 5, but 5 crossing
+        # a project-crossing edge may only start at a project's NEWEST copy (the bridge heads)
+        newest = {space: max((m for s, m in mems.values() if s == space), key=lambda m: m["id"]) for space in spaces}
+        for space, mem in mems.values():
+            if any(mems[t][0] != space for t in mem["memoryRelations"]):
+                self.assertIs(mem, newest[space])
 
     def test_replaces_link_gives_updates_and_marks_the_old_one_not_latest(self):
         g = self.graph(min_shared=1)

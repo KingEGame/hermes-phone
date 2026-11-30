@@ -282,6 +282,20 @@ describe('MemoryGraphView source guard', () => {
     assert.doesNotMatch(src, /source=\{\{\s*uri/);
   });
 
+  it('leaves every gesture to the graph: no WebView zoom, no scroll chaining, no page scale', () => {
+    for (const prop of [
+      'scalesPageToFit={false}',
+      'setBuiltInZoomControls={false}',
+      'setDisplayZoomControls={false}',
+      'scrollEnabled={false}',
+      'nestedScrollEnabled={false}',
+      'textZoom={100}',
+    ]) {
+      assert.ok(src.includes(prop), prop);
+    }
+    assert.doesNotMatch(src, /<ScrollView[^>]*>\s*<WebView/);
+  });
+
   it('never hands the bridge token to the page: no headers, no token, no auth in the WebView props', () => {
     assert.doesNotMatch(src, /injectedJavaScript/);
     assert.doesNotMatch(src, /headers\s*[:=]/);
