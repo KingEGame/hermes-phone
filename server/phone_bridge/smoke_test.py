@@ -2,7 +2,7 @@
 
     <gateway venv python> ~/.hermes/plugins/phone_bridge/smoke_test.py
 """
-import asyncio, json, os, shutil, sqlite3, subprocess, sys, tempfile, time
+import asyncio, hashlib, json, os, shutil, sqlite3, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, os.path.expanduser("~/.hermes/hermes-agent"))
@@ -42,6 +42,8 @@ async def wait_event(ws, pred, timeout=8.0):
     return None, seen
 
 PORT = 18097
+# MATE-L1: stands in for a model file (a real GGUF is a gigabyte; the route does not care what is inside).
+MODEL_BYTES = bytes(range(256)) * 8
 results: list[tuple[str, bool, str]] = []
 
 
@@ -111,10 +113,17 @@ async def main() -> int:
     theme_cfg = theme_home / "config.yaml"
     theme_cfg.write_text("dashboard:\n  theme: midnight\n", encoding="utf-8")
 
+    # MATE-L1: a throwaway model folder (the real one is the owner's; a tiny file stands in for a GGUF).
+    models_dir = tmp / "local_models"
+    models_dir.mkdir()
+    (models_dir / "Qwen3-1.7B-Q4_K_M.gguf").write_bytes(MODEL_BYTES)
+    (models_dir / "secret.txt").write_text("not a model", encoding="utf-8")
+    (tmp / "secret.gguf").write_bytes(b"outside the folder")
+
     cfg = PlatformConfig(enabled=True, extra={"notify": False, "port": PORT, "host": "127.0.0.1",
                                               "db_path": str(tmp / "state.db"),
                                               "devices_path": str(tmp / "devices.json"), "projects_path": str(tmp / "projects.json"),
-                                              "memory_root": str(mem),
+                                              "memory_root": str(mem), "models_dir": str(models_dir),
                                               "themes_root": str(theme_home)})
     os.environ["PHONE_BRIDGE_PROJECTS_PATH"] = str(tmp / "projects.json")
     os.environ["PHONE_BRIDGE_DB_PATH"] = str(tmp / "state.db")
@@ -318,6 +327,42 @@ async def main() -> int:
                                                params={"q": "lighthouse", "limit": "1"})).json()
             check("memory limit caps the page", len(capped_mem["items"]) == 1,
                   f"{len(capped_mem['items'])} items")
+
+            # ---- MATE-L1: the phone's own Mate — user-note cache + model files from the PC ----
+            check("memory/user requires a paired device",
+                  (await http.get(f"{base}/v1/memory/user")).status == 401)
+            usr = await (await http.get(f"{base}/v1/memory/user", headers=H)).json()
+            check("memory/user: only user/*.md, never project or archived notes",
+                  usr["available"] is True and [i["id"] for i in usr["items"]] == ["user-smoke"],
+                  str([i["id"] for i in usr["items"]]))
+            check("memory/user: carries text, pinned flag and a rev",
+                  usr["items"][0]["pinned"] is True and "lighthouse" in usr["items"][0]["text"] and usr["rev"],
+                  str(usr["items"][0]))
+            check("memory/user garbage limit -> 400",
+                  (await http.get(f"{base}/v1/memory/user", headers=H, params={"limit": "many"})).status == 400)
+            check("models/local requires a paired device",
+                  (await http.get(f"{base}/v1/models/local")).status == 401
+                  and (await http.get(f"{base}/v1/models/local/Qwen3-1.7B-Q4_K_M.gguf")).status == 401)
+            ml = await (await http.get(f"{base}/v1/models/local", headers=H)).json()
+            check("models/local lists the .gguf files with size and sha256",
+                  ml["available"] is True and [i["name"] for i in ml["items"]] == ["Qwen3-1.7B-Q4_K_M.gguf"]
+                  and ml["items"][0]["size"] == len(MODEL_BYTES)
+                  and ml["items"][0]["sha256"] == hashlib.sha256(MODEL_BYTES).hexdigest()
+                  and ml["items"][0]["md5"] == hashlib.md5(MODEL_BYTES).hexdigest()
+                  and ml["items"][0]["recommended"] is True, str(ml))
+            check("models/local never names the folder", str(models_dir) not in json.dumps(ml))
+            mf = await http.get(f"{base}/v1/models/local/Qwen3-1.7B-Q4_K_M.gguf", headers=H)
+            check("models/local/{name} streams the file", mf.status == 200 and await mf.read() == MODEL_BYTES)
+            part = await http.get(f"{base}/v1/models/local/Qwen3-1.7B-Q4_K_M.gguf",
+                                  headers={**H, "Range": "bytes=10-19"})
+            check("models/local/{name} answers Range (a download resumes)",
+                  part.status == 206 and await part.read() == MODEL_BYTES[10:20]
+                  and part.headers.get("Content-Range") == f"bytes 10-19/{len(MODEL_BYTES)}",
+                  f"{part.status} {part.headers.get('Content-Range')}")
+            check("models/local/{name}: unknown, escaping and non-gguf names -> 404",
+                  (await http.get(f"{base}/v1/models/local/nope.gguf", headers=H)).status == 404
+                  and (await http.get(f"{base}/v1/models/local/..%2Fsecret.gguf", headers=H)).status == 404
+                  and (await http.get(f"{base}/v1/models/local/secret.txt", headers=H)).status == 404)
 
             # ---- memory graph (vault -> Supermemory-style graph) + one note for the side panel ----
             check("memory graph requires a paired device",

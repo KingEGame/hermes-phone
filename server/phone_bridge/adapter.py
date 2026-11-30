@@ -65,6 +65,7 @@ try:
     from . import display as message_display
     from . import gitview as phone_gitview
     from . import kanban_actions as phone_kanban_actions
+    from . import localmodels as phone_localmodels
     from . import memory as phone_memory
     from . import memgraph as phone_memgraph
     from . import phone_tools
@@ -81,6 +82,7 @@ except ImportError:  # loaded as a top-level module (tests)
     import display as message_display  # type: ignore[no-redef]
     import gitview as phone_gitview  # type: ignore[no-redef]
     import kanban_actions as phone_kanban_actions  # type: ignore[no-redef]
+    import localmodels as phone_localmodels  # type: ignore[no-redef]
     import memory as phone_memory  # type: ignore[no-redef]
     import memgraph as phone_memgraph  # type: ignore[no-redef]
     import phone_tools  # type: ignore[no-redef]
@@ -724,6 +726,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         self._projects = ProjectIndex()
         # Long-term memory (brain vault): read-only notes, searched for the «Память» screen.
         self._memory_root = Path(extra["memory_root"]) if extra.get("memory_root") else phone_memory.default_root()
+        # MATE-L1: GGUF files the phone's own LLM downloads from here (folder of the owner's choosing).
+        self._models_dir = Path(extra["models_dir"]) if extra.get("models_dir") else phone_localmodels.default_dir()
         # Decisions the phone can answer with a tap (exec approval / slash confirm / clarify).
         self._approvals = phone_approvals.ApprovalQueue()
         self._chat_projects = ChatProjects(Path(extra.get("projects_path") or self._bridge_home / "projects.json"))
@@ -798,6 +802,10 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_get("/v1/memory/search", self._h_memory_search)
             r.add_get("/v1/memory/graph", self._h_memory_graph)
             r.add_get("/v1/memory/note", self._h_memory_note)
+            # MATE-L1: the facts the phone's own Mate keeps as its context cache, and the model files it runs.
+            r.add_get("/v1/memory/user", self._h_memory_user)
+            r.add_get("/v1/models/local", self._h_models_local)
+            r.add_get("/v1/models/local/{name}", self._h_model_local_file)
             r.add_get("/v1/cron", self._h_cron)
             r.add_post("/v1/cron/{jid}/{action}", self._h_cron_action)
             r.add_get("/v1/kanban", self._h_kanban)
@@ -1864,6 +1872,33 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
                 "title": row["title"], "snippet": row["snippet"], "pinned": bool(row.get("pinned")),
             })
         return web.json_response({"items": items, "q": query, "available": bool(found.get("available"))})
+
+    async def _h_memory_user(self, request: "web.Request") -> "web.Response":
+        """The owner's ``user/*.md`` facts as a compact cache for the phone's own Mate (``GET /v1/memory/user``).
+
+        Query: ``limit`` (default 40, ≤100). Pinned notes first, then newest; each body is cut to a few
+        hundred words. ``rev`` changes only when the list does. Read-only: no ``usage.jsonl`` write, no
+        note text in the logs.
+        """
+        try:
+            limit = int(request.query.get("limit") or 40)
+        except ValueError:
+            return self._err(400, "VALIDATION_ERROR", "limit must be an integer")
+        body = await asyncio.to_thread(phone_memory.user_notes, self._memory_root, limit)
+        return web.json_response(body)
+
+    async def _h_models_local(self, request: "web.Request") -> "web.Response":
+        """GGUF files the owner put on this PC for the phone's own LLM (``GET /v1/models/local``)."""
+        body = await asyncio.to_thread(phone_localmodels.list_models, self._models_dir)
+        return web.json_response(body)
+
+    async def _h_model_local_file(self, request: "web.Request") -> "web.StreamResponse":
+        """One model file, resumable (``Range``): the phone downloads it once over Wi-Fi."""
+        path = phone_localmodels.resolve(self._models_dir, request.match_info.get("name"))
+        if path is None:
+            return self._err(404, "NOT_FOUND", "no such model")
+        return web.FileResponse(path, headers={"Content-Type": "application/octet-stream",
+                                               "Cache-Control": "no-store"})
 
     async def _h_memory_graph(self, request: "web.Request") -> "web.Response":
         """The whole vault as one Supermemory-style graph (``GET /v1/memory/graph``).

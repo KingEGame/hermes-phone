@@ -225,6 +225,55 @@ class VaultSearchTests(unittest.TestCase):
         self.assertIn("İstanbul", snippet)
 
 
+class UserNotesTests(unittest.TestCase):
+    def vault(self, notes: dict[str, str]) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for rel, text in notes.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return root
+
+    def test_only_user_notes_and_never_the_archive(self):
+        root = self.vault({
+            "user/u1.md": note_text("u1", body="Owner likes tea."),
+            "projects/demo/sessions/s1.md": note_text("s1", scope="project", project="demo", body="Session."),
+            "archive/user/old.md": note_text("old", body="Forgotten."),
+        })
+        out = phone_memory.user_notes(root)
+        self.assertTrue(out["available"])
+        self.assertEqual([i["id"] for i in out["items"]], ["u1"])
+        self.assertEqual(out["items"][0]["text"], "Owner likes tea.")
+
+    def test_pinned_first_then_newest(self):
+        root = self.vault({
+            "user/a.md": note_text("a", date="2026-01-01", body="old"),
+            "user/b.md": note_text("b", date="2026-11-01", body="new"),
+            "user/c.md": note_text("c", date="2025-01-01", pinned="true", body="pinned"),
+        })
+        self.assertEqual([i["id"] for i in phone_memory.user_notes(root)["items"]], ["c", "b", "a"])
+
+    def test_limit_and_text_are_capped(self):
+        root = self.vault({f"user/n{i}.md": note_text(f"n{i}", body="я" * 5000) for i in range(5)})
+        out = phone_memory.user_notes(root, limit=2)
+        self.assertEqual(len(out["items"]), 2)
+        self.assertLessEqual(len(out["items"][0]["text"]), phone_memory.USER_NOTE_CHARS + 1)
+        self.assertTrue(out["items"][0]["text"].endswith("…"))
+
+    def test_rev_changes_with_content_and_is_stable_without(self):
+        root = self.vault({"user/a.md": note_text("a", body="one")})
+        first = phone_memory.user_notes(root)["rev"]
+        self.assertEqual(first, phone_memory.user_notes(root)["rev"])
+        (root / "user" / "a.md").write_text(note_text("a", body="two two"), encoding="utf-8")
+        self.assertNotEqual(first, phone_memory.user_notes(root)["rev"])
+
+    def test_no_vault_is_unavailable(self):
+        self.assertEqual(phone_memory.user_notes(Path("/nonexistent-vault-xyz")),
+                         {"items": [], "rev": "", "available": False})
+
+
 class DisplayNameTests(unittest.TestCase):
     def test_slug_becomes_a_label(self):
         self.assertEqual(phone_memory.display_name("hermes_phone"), "Hermes Phone")

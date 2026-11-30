@@ -25,6 +25,7 @@ markup ``/v1/search`` uses, so the app renders both with one span helper.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -329,6 +330,35 @@ def search(root: Path | str | None, query: str, limit: int = DEFAULT_LIMIT,
             "score": score,
         })
     return {"items": items, "available": True}
+
+
+USER_NOTE_CHARS = 1200             # per note in the phone's cache: facts, not transcripts
+USER_MAX_LIMIT = 100
+
+
+def user_notes(root: Path | str | None, limit: int = 40) -> dict[str, Any]:
+    """What the phone's own Mate reads at the start of a talk: the owner's ``user/*.md`` facts.
+
+    ``{"items": [{id, title, date, pinned, text}], "rev": str, "available": bool}``, pinned first, then newest.
+    ``text`` is the note body cut to ``USER_NOTE_CHARS``. ``rev`` is a short digest of what is in the list, so
+    the phone can tell "same cache as before" without comparing bodies. Read-only like ``search``: the vault's
+    ``usage.jsonl`` is never touched.
+    """
+    base = Path(root) if root is not None else default_root()
+    if not base.is_dir():
+        return {"items": [], "rev": "", "available": False}
+    wanted = max(1, min(int(limit), USER_MAX_LIMIT))
+    notes = [n for n in iter_notes(base) if n.scope == "user"]
+    notes.sort(key=lambda n: (not n.pinned, _date_key(n), n.id))
+    items: list[dict[str, Any]] = []
+    digest = hashlib.sha1()
+    for n in notes[:wanted]:
+        text = n.body.strip()
+        if len(text) > USER_NOTE_CHARS:
+            text = text[:USER_NOTE_CHARS].rstrip() + ELLIPSIS
+        items.append({"id": n.id, "title": n.title, "date": n.date, "pinned": n.pinned, "text": text})
+        digest.update(f"{n.id}\0{n.date}\0{len(text)}\0{text[-20:]}\n".encode("utf-8", "replace"))
+    return {"items": items, "rev": digest.hexdigest()[:12], "available": True}
 
 
 def _date_key(note: Note) -> int:

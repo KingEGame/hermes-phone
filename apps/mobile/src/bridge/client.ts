@@ -17,9 +17,11 @@ import type {
   Health,
   GitDiff,
   GitStatus,
+  LocalModelsResponse,
   MemoryGraphResponse,
   MemoryNote,
   MemoryResponse,
+  MemoryUserResponse,
   ModelCatalog,
   Project,
   ProjectRef,
@@ -251,6 +253,30 @@ export class BridgeClient {
     if (opts.limit) qs.set('limit', String(opts.limit));
     if (opts.project) qs.set('project', opts.project);
     return this.request('GET', `/v1/memory/search?${qs.toString()}`);
+  }
+
+  /**
+   * The owner's `user/*.md` facts, trimmed (`GET /v1/memory/user`): what the phone's own Mate keeps as its
+   * cache of "who I talk to". Same read-only vault as `memory()`; `rev` says whether the cache is current.
+   */
+  memoryUser(limit?: number): Promise<MemoryUserResponse> {
+    return this.request('GET', `/v1/memory/user${limit ? `?limit=${limit}` : ''}`);
+  }
+
+  /** GGUF files the PC keeps for the phone's own LLM (`GET /v1/models/local`). */
+  localModels(): Promise<LocalModelsResponse> {
+    return this.request('GET', '/v1/models/local');
+  }
+
+  /**
+   * Where to download one model file (`GET /v1/models/local/<name>`, answers `Range`). The PC checks the name
+   * against its own folder, so the phone never composes a path.
+   */
+  localModelSource(name: string): { uri: string; headers: Record<string, string> } {
+    return {
+      uri: `${this.baseUrl}/v1/models/local/${encodeURIComponent(name)}`,
+      headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+    };
   }
 
   /**

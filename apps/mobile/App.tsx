@@ -17,6 +17,7 @@ import { ThemeProvider, usePalette } from './src/theme';
 import { useShareIntake } from './src/share/useShareIntake';
 import { useQuickIntake } from './src/navigation/useQuickIntake';
 import { useWakeWord } from './src/navigation/useWakeWord';
+import { MateBrainProvider } from './src/mate/MateBrainProvider';
 import type { RootTabParamList } from './src/navigation/types';
 
 /** The tab bar is the root navigator, so the container ref is typed against the tabs. */
@@ -85,10 +86,12 @@ export default function App() {
     <SafeAreaProvider>
       <ThemeProvider>
         <BridgeProvider>
-          <NodeProvider>
-            <RootContent />
-            <PhoneToolHost />
-          </NodeProvider>
+          <MateBrainProvider>
+            <NodeProvider>
+              <RootContent />
+              <PhoneToolHost />
+            </NodeProvider>
+          </MateBrainProvider>
         </BridgeProvider>
       </ThemeProvider>
     </SafeAreaProvider>

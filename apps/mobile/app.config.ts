@@ -83,6 +83,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       './plugins/with-desk-launcher',
       // MP-N15: the node microphone's foreground service (type microphone) and its permissions. No receiver, ever.
       './plugins/with-node-sensors',
+      // MATE-L1: Mate's own brain on the phone. llama.rn's plugin only adds the optional GPU/DSP native
+      // libraries to the manifest; the spike's CPU build (4 threads) does not use them, so they stay off.
+      ['llama.rn', { enableEntitlements: false, forceCxx20: false, enableOpenCLAndHexagon: false }],
       // Launcher shortcuts: long-press the icon → new chat / dictate / last chat (shortcuts.xml).
       './plugins/with-app-shortcuts',
       // T11: audio recording

@@ -246,6 +246,41 @@ export interface MemoryResponse {
   available: boolean;
 }
 
+/** One `user/*.md` fact of the brain vault, trimmed for the phone's own Mate (`GET /v1/memory/user`). */
+export interface MemoryUserNote {
+  id: string;
+  title: string;
+  date: string | null;
+  pinned: boolean;
+  /** The note body, cut to a few hundred words by the PC. */
+  text: string;
+}
+
+export interface MemoryUserResponse {
+  items: MemoryUserNote[];
+  /** Changes only when the list does (same rev = same cache, nothing to rewrite). */
+  rev: string;
+  available: boolean;
+}
+
+/** One GGUF the PC offers to the phone's own LLM (`GET /v1/models/local`). */
+export interface LocalModelFile {
+  name: string;
+  size: number;
+  sha256: string;
+  /** What `expo-file-system` can hash natively: the check of a finished download. */
+  md5: string;
+  modified: number;
+  /** The model the on-device spike measured; the app preselects it. */
+  recommended: boolean;
+}
+
+export interface LocalModelsResponse {
+  items: LocalModelFile[];
+  /** False when the PC has no model folder at all (nothing was ever put there). */
+  available: boolean;
+}
+
 /**
  * One memory (an entity a note names) inside a graph document. The PC sends the shape
  * `@supermemory/memory-graph` consumes; the app only reads what it needs and passes the rest through.
