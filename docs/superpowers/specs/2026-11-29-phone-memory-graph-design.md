@@ -89,6 +89,30 @@
 - `originWhitelist` только `about:blank`/`file://`, `javaScriptEnabled`, без `allowFileAccessFromFileURLs` к чужим
   путям; навигация WebView наружу запрещена (`onShouldStartLoadWithRequest` → false).
 
+### Поправки по факту сборки бандла (MEMGRAPH-2, сверено с `@supermemory/memory-graph@0.3.0`)
+- Источник — `apps/mobile/web/memory-graph/` (`index.tsx`, чистый `protocol.ts`, `build.mjs`, `template.html`,
+  `LICENSE.supermemory-memory-graph`), сборка `npm run build:graph` → `assets/memory-graph.html` (~290 КиБ, один файл,
+  CSP `default-src 'none'` без `connect-src`). `bundle.test.ts` проверяет офлайновость, CSP, MIT-атрибуцию, протокол,
+  палитру и что закоммиченный html байт-в-байт равен свежей сборке.
+- Мост (JSON-строка в `postMessage`): RN → страница `{type:'graph.data', data:<ответ /v1/memory/graph>}` (или
+  `documents` рядом с `type`), `{type:'graph.filter', projects:string[]|null}` (пусто/null = все; фильтр по
+  `metadata.project`/`spaceContainerTag`, связи на скрытые документы срезаются), `{type:'graph.highlight', ids:string[]}`
+  (id документов, `[]` снимает); страница → RN `{type:'ready'}`, `{type:'node.tap', id}`, `{type:'error', message}`.
+  `window.__memgraph.receive(msg)` / `.out` — отладочный вход/журнал (headless-проверки).
+- `node.tap` приходит по кнопке «Открыть» в поповере пакета (тап по узлу выделяет его и открывает поповер; пакет не
+  отдаёт «чистый» тап наружу — только `onOpenDocument`). `id` — id документа (`note:<id>`), для узла-memory пакет
+  подставляет документ-источник. Подписи поповера локализованы (`labels`), легенда пакета остаётся на английском.
+- Как пакет рисует линии на самом деле: документ→memory — «Document source» (slate `#64748B`), `updates` — фиолетовая
+  линия со стрелкой и свечением (не двойная), `extends` («Related») — тонкая серая сплошная с малой непрозрачностью
+  (не пунктир); жёлтый `derives` пакет рисует только для memory→memory `derives`, которых сервер не шлёт. Устаревший
+  memory (`isLatest:false`) — пунктирный контур + диагональ; забытый — красный контур и красный X (при размере > 14 px);
+  при отдалении (< 8 px на экране) узлы рисуются точками без перечёркивания и X.
+- Производительность (headless Chromium, программный растр, 12 ядер Ryzen 5 7600X; фикстура 2070 док. / 11 900 memory /
+  ~25k рёбер): > 6000 узлов пакет не запускает force-симуляцию (статичная раскладка), LOD рёбер/узлов включён. Блокировка
+  главного потока после `graph.data`: при CPU ×4 — 3 задачи, максимум 0,54 с, всего 1,2 с; при ×6 — максимум 0,92 с,
+  всего 2,0 с. Основное время — растр canvas, не JS, поэтому preSettle в воркере не нужен.
+- Скриншоты (фикстурные данные): `docs/superpowers/shots/2026-11-29-memory-graph-*.png`.
+
 ## Решения
 - WebView вместо порта на Skia — владелец, 2026-11-29 (точность вида важнее нативности).
 - Один граф по умолчанию; фильтр проектов — опция, не раздел.
