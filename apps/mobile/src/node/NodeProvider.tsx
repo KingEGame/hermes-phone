@@ -34,6 +34,7 @@ import { nodeEvents, type LinkInfo } from './events';
 import { liveIndicators } from './liveIndicators';
 import { NodeNotifyHost } from './NodeNotifyHost';
 import { NODE_HOST_KEY, SILENT_ALERT_KEY, SILENT_ALERT_MS, SILENT_ALERT_TEXT, SILENT_ALERT_TITLE, normalizeNodeHost, pickNodeBase } from './nodeHost';
+import { CONSENT_KEY, NO_LOCAL_CONSENT, ONBOARDED_KEY, parseConsent, serializeConsent, withLocalConsent, type LocalConsent, type SensorKey } from './onboarding';
 import { NodeOutbox, TOPIC_EVENT, TOPIC_STATUS } from './outbox';
 import { openNodeDb } from './outbox.device';
 import { isNodeId, nodeUrl, CAMERA_CAPABILITY, MIC_CAPABILITY, SPEAKER_CAPABILITY, type StatusPayload } from './protocol';
@@ -82,6 +83,16 @@ export interface NodeApi {
   setLocalQuiet: (on: boolean, ms?: number) => Promise<void>;
   /** This build has the native speaker (for the panel's sensor list). */
   hasSpeaker: boolean;
+  /** The owner has been through the first-run wizard («Настроить Mate»). */
+  onboarded: boolean;
+  setOnboarded: (done: boolean) => Promise<void>;
+  /**
+   * This phone's own consent per sensor (the wizard's last step). `null` — never asked: the PC's consent decides alone.
+   * It is laid over the PC's `consent.*` and can only restrict it.
+   */
+  localConsent: LocalConsent;
+  /** Save the phone's consent for one sensor (`null` forgets the decision). Takes effect within a second. */
+  setLocalConsent: (sensor: SensorKey, value: boolean | null) => Promise<void>;
 }
 
 const Ctx = createContext<NodeApi | null>(null);
@@ -113,6 +124,10 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const quietUntilRef = useRef<number | null>(null);
   quietUntilRef.current = quietUntil;
   const [hasSpeaker, setHasSpeaker] = useState(false);
+  const [onboarded, setOnboardedState] = useState(false);
+  const [localConsent, setLocalConsentState] = useState<LocalConsent>(NO_LOCAL_CONSENT);
+  const localConsentRef = useRef<LocalConsent>(NO_LOCAL_CONSENT);
+  localConsentRef.current = localConsent;
   const paused = pausedUntil !== null;
 
   useEffect(() => {
@@ -122,7 +137,14 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       SecureStore.getItemAsync(NODE_HOST_KEY),
       SecureStore.getItemAsync(PAUSED_UNTIL_KEY),
       SecureStore.getItemAsync(QUIET_UNTIL_KEY),
-    ]).then(([on, id, host, pausedRaw, quietRaw]) => {
+      SecureStore.getItemAsync(ONBOARDED_KEY),
+      SecureStore.getItemAsync(CONSENT_KEY.mic),
+      SecureStore.getItemAsync(CONSENT_KEY.camera),
+    ]).then(([on, id, host, pausedRaw, quietRaw, onboardedRaw, consentMic, consentCamera]) => {
+      setOnboardedState(onboardedRaw === '1');
+      const saved = { mic: parseConsent(consentMic), camera: parseConsent(consentCamera) };
+      localConsentRef.current = saved;
+      setLocalConsentState(saved);
       // A window that ended while the app was closed is simply over.
       setPausedUntil(activeUntil(pausedRaw ? Number(pausedRaw) : null, Date.now()));
       setQuietUntil(activeUntil(quietRaw ? Number(quietRaw) : null, Date.now()));
@@ -155,6 +177,18 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     await SecureStore.setItemAsync(NODE_ID_KEY, clean);
     setNodeIdState(clean);
     return true;
+  }, []);
+
+  const setOnboarded = useCallback(async (done: boolean) => {
+    await SecureStore.setItemAsync(ONBOARDED_KEY, done ? '1' : '0');
+    setOnboardedState(done);
+  }, []);
+  const setLocalConsent = useCallback(async (sensor: SensorKey, value: boolean | null) => {
+    // The ref moves first: the microphone's and the camera's next look (every second) already reads the new answer.
+    localConsentRef.current = { ...localConsentRef.current, [sensor]: value };
+    setLocalConsentState(localConsentRef.current);
+    if (value === null) await SecureStore.deleteItemAsync(CONSENT_KEY[sensor]);
+    else await SecureStore.setItemAsync(CONSENT_KEY[sensor], serializeConsent(value));
   }, []);
 
   const pause = useCallback(async (ms: number = PAUSE_MS) => {
@@ -212,7 +246,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         ? new NodeAudioController({
             native: nativeAudio,
             clock: systemClock,
-            config: () => withLocalQuiet(channel.getConfig(), quietUntilRef.current, Date.now()),
+            config: () => withLocalConsent(withLocalQuiet(channel.getConfig(), quietUntilRef.current, Date.now()), localConsentRef.current),
             socketId: () => channel.nativeSocketId(),
             appActive: () => AppState.currentState === 'active',
             micBusy,
@@ -240,7 +274,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         ? new NodePresenceController({
             native: nativePresence,
             clock: systemClock,
-            config: () => withLocalQuiet(channel.getConfig(), quietUntilRef.current, Date.now()),
+            config: () => withLocalConsent(withLocalQuiet(channel.getConfig(), quietUntilRef.current, Date.now()), localConsentRef.current),
             appActive: () => AppState.currentState === 'active',
             minutesNow: () => {
               const d = new Date();
@@ -514,8 +548,8 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const retry = useCallback(() => channelRef.current?.kick(), []);
 
   const value = useMemo<NodeApi>(
-    () => ({ ready, enabled, setEnabled, nodeId, setNodeId, nodeHost, setNodeHost, link, state: uiState(enabled, link), lastStatus, cards, answer, dismissToast, retry, pausedUntil, pause, resume, quietUntil, setLocalQuiet, hasSpeaker }),
-    [ready, enabled, setEnabled, nodeId, setNodeId, nodeHost, setNodeHost, link, lastStatus, cards, answer, dismissToast, retry, pausedUntil, pause, resume, quietUntil, setLocalQuiet, hasSpeaker],
+    () => ({ ready, enabled, setEnabled, nodeId, setNodeId, nodeHost, setNodeHost, link, state: uiState(enabled, link), lastStatus, cards, answer, dismissToast, retry, pausedUntil, pause, resume, quietUntil, setLocalQuiet, hasSpeaker, onboarded, setOnboarded, localConsent, setLocalConsent }),
+    [ready, enabled, setEnabled, nodeId, setNodeId, nodeHost, setNodeHost, link, lastStatus, cards, answer, dismissToast, retry, pausedUntil, pause, resume, quietUntil, setLocalQuiet, hasSpeaker, onboarded, setOnboarded, localConsent, setLocalConsent],
   );
 
   return (

@@ -52,6 +52,7 @@ export const linking: LinkingOptions<RootTabParamList> = {
           Project: 'project/:slug',
           GitChanges: 'project/:slug/changes',
           Mate: 'mate',
+          MateSetup: 'mate/setup',
           Desk: 'desk',
         },
       },

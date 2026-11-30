@@ -62,7 +62,7 @@ export function NodeSettingsCard() {
         </View>
         <Text style={styles.note}>
           A second, encrypted connection to your PC (port 8098): Mate’s face, her messages with answer buttons, and this
-          phone’s battery and network. It keeps the background service running. It never uses the microphone or the camera.
+          phone’s battery and network. The microphone and the camera are switched on separately, in «Настроить Mate» on the Mate panel.
         </Text>
 
         <View style={styles.row}>

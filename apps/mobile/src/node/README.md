@@ -17,6 +17,7 @@ Spec: Mate repo `docs/superpowers/specs/2026-11-21-mate-node-protocol.md` (§2�
 | `presence.ts`, `presence.device.ts` | `NodePresenceController` (when a camera burst may run, heat, tempo, the label frame) and its native binding — see "Presence" |
 | `presence-golden/` | the PC's posture-geometry golden vectors (`presence_geometry.json`), written by the Mate script `scripts/presence_export_for_node.py` |
 | `view.ts` | pure helpers for Settings and the in-app cards |
+| `onboarding.ts`, `permissions.device.ts` | the first-run wizard (MATE-A2): steps, permission rows, the phone's own consent (`node_consent_mic\|camera`, only ever restricts the PC's `consent.*` via `withLocalConsent`), entry rules; and the Android permission calls |
 | `socket.ts` | native OkHttp socket (bundled root CA) that hands the close CODE to the channel |
 | `NodeProvider.tsx`, `NodeNotifyHost.tsx`, `NodeSettingsCard.tsx` | React wiring, cards, the Settings «Mate node» card |
 | `fixtures/` | copy of the Mate repo's `tests/fixtures/node_protocol/` + `check-fixtures.ts` |

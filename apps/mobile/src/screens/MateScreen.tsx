@@ -23,13 +23,16 @@ import { activateKeepAwakeAsync, deactivateKeepAwake, useKeepAwake } from 'expo-
 import { useBridge } from '../bridge/BridgeProvider';
 import type { KickEvent, BriefEvent } from '../bridge/types';
 import { newClientMessageId } from '../bridge/client';
-import { tabBarOf } from '../navigation/crossTab';
 import type { ScreenProps } from '../navigation/types';
 import { FaceView } from '../face/FaceView';
 import { liveFace } from '../face/liveFace';
 import { useNode } from '../node/NodeProvider';
 import { useMateLive } from '../node/useMateLive';
 import { LOCAL_QUIET_MS, PAUSE_MS, activeUntil, quietLine, type MateKind, type SensorTone } from '../node/view';
+import { enableEntry, shouldAutoOpen } from '../node/onboarding';
+
+/** The wizard opens by itself once per app run (a first visit); backing out of it must not bring it back in a loop. */
+let wizardAutoOpened = false;
 
 // ── dark palette for the always-on Mate screen ────────────────────────────────
 const c = {
@@ -205,7 +208,13 @@ function MatePanel({ navigation }: { navigation: ScreenProps<'Mate'>['navigation
 
       {!node.enabled ? (
         <View style={styles.panelRow}>
-          <PanelButton label="Включить Mate" hint="лицо, голос, присутствие" onPress={() => void node.setEnabled(true)} disabled={!canSwitch} testID="mate-enable" />
+          <PanelButton
+            label="Включить Mate"
+            hint={enableEntry(node.onboarded) === 'wizard' ? 'сначала — настройка: разрешения и согласие' : 'лицо, голос, присутствие'}
+            onPress={() => (enableEntry(node.onboarded) === 'wizard' ? navigation.navigate('MateSetup') : void node.setEnabled(true))}
+            disabled={!canSwitch}
+            testID="mate-enable"
+          />
         </View>
       ) : null}
 
@@ -243,8 +252,8 @@ function MatePanel({ navigation }: { navigation: ScreenProps<'Mate'>['navigation
         <PanelButton label="Настольный режим" hint="лицо на весь экран" onPress={() => navigation.navigate('Desk')} testID="mate-desk" />
         <PanelButton
           label="Настроить Mate"
-          hint="имя узла, хост, согласия"
-          onPress={() => tabBarOf(navigation)?.navigate('Settings', { screen: 'Settings' })}
+          hint="разрешения, согласия, имя узла"
+          onPress={() => navigation.navigate('MateSetup')}
           testID="mate-setup"
         />
       </View>
@@ -255,6 +264,15 @@ function MatePanel({ navigation }: { navigation: ScreenProps<'Mate'>['navigation
 export function MateScreen({ navigation }: ScreenProps<'Mate'>) {
   const bridge = useBridge();
   const presence = bridge.mirror.presence;
+  const node = useNode();
+
+  // First visit with Mate off and never set up: straight to the wizard.
+  useEffect(() => {
+    if (shouldAutoOpen({ ready: node.ready, onboarded: node.onboarded, enabled: node.enabled, alreadyOpened: wizardAutoOpened })) {
+      wizardAutoOpened = true;
+      navigation.navigate('MateSetup');
+    }
+  }, [node.ready, node.onboarded, node.enabled, navigation]);
 
   // Keep awake while this screen is shown (always-on mode for charging Pixel)
   useKeepAwake();

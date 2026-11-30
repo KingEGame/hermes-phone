@@ -18,6 +18,7 @@ import { CronScreen } from '../screens/CronScreen';
 import { TasksScreen } from '../screens/TasksScreen';
 import { TaskDetailScreen } from '../screens/TaskDetailScreen';
 import { MateScreen } from '../screens/MateScreen';
+import { MateSetupScreen } from '../screens/MateSetupScreen';
 import { DeskScreen } from '../screens/DeskScreen';
 import { RecordConversationScreen } from '../screens/RecordConversationScreen';
 import { PairScreen } from '../screens/PairScreen';
@@ -111,6 +112,7 @@ function HomeStack() {
       <Stack.Screen name="Project" component={ProjectScreen} options={{ title: 'Project' }} />
       <Stack.Screen name="GitChanges" component={GitChangesScreen} options={{ title: 'Изменения' }} />
       <Stack.Screen name="Mate" component={MateScreen} options={{ headerShown: false, animation: 'fade' }} />
+      <Stack.Screen name="MateSetup" component={MateSetupScreen} options={{ headerShown: false }} />
       <Stack.Screen name="Desk" component={DeskScreen} options={{ headerShown: false, animation: 'fade' }} />
     </Stack.Navigator>
   );

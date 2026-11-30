@@ -44,6 +44,8 @@ export type RootStackParamList = {
   Record: undefined;
   /** T15: Mate presence mirror — always-on status screen. */
   Mate: undefined;
+  /** MATE-A2: the first-run wizard — what Mate does → Android permissions → Mate's consent (`hermes-phone://mate/setup`). */
+  MateSetup: undefined;
   /** MP-N5: the desk face, full screen (`hermes-phone://desk`). Opened first when desk mode is on. */
   Desk: undefined;
 };
@@ -61,7 +63,7 @@ export type ScreenProps<K extends keyof RootStackParamList> = NativeStackScreenP
  */
 export type HomeStackParamList = Pick<
   RootStackParamList,
-  'Home' | 'Search' | 'Memory' | 'Projects' | 'Project' | 'GitChanges' | 'Mate' | 'Desk'
+  'Home' | 'Search' | 'Memory' | 'Projects' | 'Project' | 'GitChanges' | 'Mate' | 'MateSetup' | 'Desk'
 >;
 
 export type SessionsStackParamList = Pick<RootStackParamList, 'Sessions' | 'Chat' | 'Share' | 'Record'>;

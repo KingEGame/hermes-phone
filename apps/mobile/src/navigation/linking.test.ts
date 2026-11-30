@@ -115,6 +115,7 @@ describe('deep links resolve to tab + stack', () => {
     ['hermes-phone://project/hermes-phone', ['Home', 'Project', { slug: 'hermes-phone' }]],
     ['hermes-phone://project/hermes-phone/changes', ['Home', 'GitChanges', { slug: 'hermes-phone' }]],
     ['hermes-phone://mate', ['Home', 'Mate', undefined]],
+    ['hermes-phone://mate/setup', ['Home', 'MateSetup', undefined]],
     // A session link is what a notification opens: the Чаты tab, with Chat on top of its stack.
     ['hermes-phone://session/abc123', ['Sessions', 'Chat', { sessionId: 'abc123' }]],
     // The query rides along as params (that is how a pairing link carries its address); extra keys
