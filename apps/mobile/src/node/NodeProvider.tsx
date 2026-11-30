@@ -41,10 +41,13 @@ import { openNodeSocket } from './socket';
 import { nativeSpeaker } from './tts.device';
 import { NodeSpeakerBridge } from './tts';
 import { StatusReporter, parseStartReason, type NativeSnapshot, type StatusInput } from './status';
-import { EMPTY_CARDS, cardTitle, notifyKey, reduceCards, uiState, type CardAction, type CardState, type NodeUiState } from './view';
+import { EMPTY_CARDS, LOCAL_QUIET_MS, PAUSE_MS, activeUntil, cardTitle, notifyKey, reduceCards, uiState, withLocalQuiet, type CardAction, type CardState, type NodeUiState } from './view';
 
 const ENABLED_KEY = 'node_enabled';
 const NODE_ID_KEY = 'node_id';
+/** «Пауза на 1 ч» / «Тихо на 8 ч» of the Mate panel: the end of the window, ms since the epoch. They survive an app restart. */
+const PAUSED_UNTIL_KEY = 'node_paused_until';
+const QUIET_UNTIL_KEY = 'node_quiet_until';
 export const DEFAULT_NODE_ID = 'pixel7';
 const PROCESS_START = Date.now();
 /** An answer tapped on a card before the ask is known again (app was killed) waits this long for the PC to re-send it. */
@@ -70,6 +73,15 @@ export interface NodeApi {
   dismissToast: (id: string) => void;
   /** "Try again now": a new token in the store, a changed network, the user's tap. */
   retry: () => void;
+  /** End of the pause («Пауза на 1 ч»), or null. While set, the channel is down and the microphone, the camera and the speaker are released. */
+  pausedUntil: number | null;
+  pause: (ms?: number) => Promise<void>;
+  resume: () => Promise<void>;
+  /** End of the local quiet window («Тихие часы»), or null. It is laid over the PC's `quiet_hours`; the PC is not told. */
+  quietUntil: number | null;
+  setLocalQuiet: (on: boolean, ms?: number) => Promise<void>;
+  /** This build has the native speaker (for the panel's sensor list). */
+  hasSpeaker: boolean;
 }
 
 const Ctx = createContext<NodeApi | null>(null);
@@ -96,9 +108,24 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const [nodeHost, setNodeHostState] = useState<string | null>(null);
   const nodeHostRef = useRef<string | null>(null);
   nodeHostRef.current = nodeHost;
+  const [pausedUntil, setPausedUntil] = useState<number | null>(null);
+  const [quietUntil, setQuietUntil] = useState<number | null>(null);
+  const quietUntilRef = useRef<number | null>(null);
+  quietUntilRef.current = quietUntil;
+  const [hasSpeaker, setHasSpeaker] = useState(false);
+  const paused = pausedUntil !== null;
 
   useEffect(() => {
-    void Promise.all([SecureStore.getItemAsync(ENABLED_KEY), SecureStore.getItemAsync(NODE_ID_KEY), SecureStore.getItemAsync(NODE_HOST_KEY)]).then(([on, id, host]) => {
+    void Promise.all([
+      SecureStore.getItemAsync(ENABLED_KEY),
+      SecureStore.getItemAsync(NODE_ID_KEY),
+      SecureStore.getItemAsync(NODE_HOST_KEY),
+      SecureStore.getItemAsync(PAUSED_UNTIL_KEY),
+      SecureStore.getItemAsync(QUIET_UNTIL_KEY),
+    ]).then(([on, id, host, pausedRaw, quietRaw]) => {
+      // A window that ended while the app was closed is simply over.
+      setPausedUntil(activeUntil(pausedRaw ? Number(pausedRaw) : null, Date.now()));
+      setQuietUntil(activeUntil(quietRaw ? Number(quietRaw) : null, Date.now()));
       setEnabledState(on === '1');
       if (id && isNodeId(id)) setNodeIdState(id);
       if (host && normalizeNodeHost(host)) setNodeHostState(normalizeNodeHost(host) ?? null);
@@ -130,11 +157,42 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     return true;
   }, []);
 
+  const pause = useCallback(async (ms: number = PAUSE_MS) => {
+    const until = Date.now() + ms;
+    await SecureStore.setItemAsync(PAUSED_UNTIL_KEY, String(until));
+    setPausedUntil(until);
+  }, []);
+  const resume = useCallback(async () => {
+    await SecureStore.deleteItemAsync(PAUSED_UNTIL_KEY);
+    setPausedUntil(null);
+  }, []);
+  const setLocalQuiet = useCallback(async (on: boolean, ms: number = LOCAL_QUIET_MS) => {
+    if (on) {
+      const until = Date.now() + ms;
+      await SecureStore.setItemAsync(QUIET_UNTIL_KEY, String(until));
+      setQuietUntil(until);
+    } else {
+      await SecureStore.deleteItemAsync(QUIET_UNTIL_KEY);
+      setQuietUntil(null);
+    }
+  }, []);
+  // The pause and the local quiet window end on their own: one timer to each end.
+  useEffect(() => {
+    if (pausedUntil === null) return;
+    const t = setTimeout(() => void resume(), Math.max(0, pausedUntil - Date.now()));
+    return () => clearTimeout(t);
+  }, [pausedUntil, resume]);
+  useEffect(() => {
+    if (quietUntil === null) return;
+    const t = setTimeout(() => void setLocalQuiet(false), Math.max(0, quietUntil - Date.now()));
+    return () => clearTimeout(t);
+  }, [quietUntil, setLocalQuiet]);
+
   const hubKey = bridge.activeHubKey;
   const hasToken = !!bridge.pairing.token;
 
   useEffect(() => {
-    if (!ready || !enabled || !bridge.ready || !hubKey || !hasToken) {
+    if (!ready || !enabled || paused || !bridge.ready || !hubKey || !hasToken) {
       setLink(null);
       return;
     }
@@ -154,7 +212,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         ? new NodeAudioController({
             native: nativeAudio,
             clock: systemClock,
-            config: () => channel.getConfig(),
+            config: () => withLocalQuiet(channel.getConfig(), quietUntilRef.current, Date.now()),
             socketId: () => channel.nativeSocketId(),
             appActive: () => AppState.currentState === 'active',
             micBusy,
@@ -182,7 +240,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
         ? new NodePresenceController({
             native: nativePresence,
             clock: systemClock,
-            config: () => channel.getConfig(),
+            config: () => withLocalQuiet(channel.getConfig(), quietUntilRef.current, Date.now()),
             appActive: () => AppState.currentState === 'active',
             minutesNow: () => {
               const d = new Date();
@@ -374,6 +432,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       presence?.start();
       if (presence) liveIndicators.setCamera(presence.view());
       speaker?.start();
+      setHasSpeaker(speaker !== null);
       pushMicIndicator();
       drain();
 
@@ -408,7 +467,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       teardown?.();
       setLink(null);
     };
-  }, [ready, enabled, nodeId, hubKey, hasToken, bridge.ready]);
+  }, [ready, enabled, paused, nodeId, hubKey, hasToken, bridge.ready]);
 
   // A new Mate host in Settings: redial at once.
   useEffect(() => {
@@ -455,8 +514,8 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const retry = useCallback(() => channelRef.current?.kick(), []);
 
   const value = useMemo<NodeApi>(
-    () => ({ ready, enabled, setEnabled, nodeId, setNodeId, nodeHost, setNodeHost, link, state: uiState(enabled, link), lastStatus, cards, answer, dismissToast, retry }),
-    [ready, enabled, setEnabled, nodeId, setNodeId, nodeHost, setNodeHost, link, lastStatus, cards, answer, dismissToast, retry],
+    () => ({ ready, enabled, setEnabled, nodeId, setNodeId, nodeHost, setNodeHost, link, state: uiState(enabled, link), lastStatus, cards, answer, dismissToast, retry, pausedUntil, pause, resume, quietUntil, setLocalQuiet, hasSpeaker }),
+    [ready, enabled, setEnabled, nodeId, setNodeId, nodeHost, setNodeHost, link, lastStatus, cards, answer, dismissToast, retry, pausedUntil, pause, resume, quietUntil, setLocalQuiet, hasSpeaker],
   );
 
   return (

@@ -36,6 +36,7 @@ import type { AddressKind } from '../bridge/network';
 import type { ApprovalRequest, KanbanTask } from '../bridge/types';
 import type { RootStackParamList, ScreenProps } from '../navigation/types';
 import { HubSwitcher } from '../components/HubSwitcher';
+import { MateTile } from '../components/MateTile';
 import { timeLeft } from '../chat/actions';
 import {
   activeCards,
@@ -273,6 +274,9 @@ export function HomeScreen({ navigation, route }: ScreenProps<'Home'>) {
             onCachedChats={() => navigation.navigate('Sessions')}
           />
         )}
+
+        {/* ── «Mate»: the face and what it is doing; tap → the control panel ── */}
+        <MateTile onPress={() => navigation.navigate('Mate')} />
 
         {/* ── «Вас ждут»: the only block the PC is actually blocked on ── */}
         {live && cards.length ? (

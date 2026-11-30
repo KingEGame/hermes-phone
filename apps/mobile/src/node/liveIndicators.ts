@@ -66,6 +66,11 @@ export class IndicatorStore {
     this.duckAt = Number.NEGATIVE_INFINITY;
   }
 
+  /** The facts the strip is drawn from, as a copy, `replying` current: what the Mate control panel lists. */
+  snapshot(): IndicatorInput {
+    return { ...structuredCopy(this.input), replying: this.replying() };
+  }
+
   replying(): boolean {
     const now = this.clock();
     for (const [utt, until] of this.replies) if (until <= now) this.replies.delete(utt);
