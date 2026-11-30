@@ -1,0 +1,96 @@
+# Hermes Phone — граф памяти («Память → Граф») в стиле Supermemory
+
+Дата: 2026-11-29 · Ветка `hermes-phone-bridge` · План: `.hermes/plans/2026-11-29-plan-memory-graph.md`
+
+## Задача
+
+Показать ВСЮ память владельца одним большим графом (не по проектам по отдельности): заметки-документы,
+извлечённые из них сущности/факты, связи между ними. Визуальный язык — 1-в-1 как у Supermemory
+(решение владельца 2026-11-29: WebView + оригинальный пакет `@supermemory/memory-graph`, MIT):
+документы — скруглённые карточки, память — шестиугольники; линии разных цветов и стилей; перечёркнутые
+устаревшие, X у забытых, зелёная рамка у новых; пинч-зум, пан, фокус на узле, легенда, поповер.
+
+## Текущее состояние (факт, проверено 2026-11-29)
+
+- Экран `MemoryScreen.tsx` («Память»): только поиск по vault, `GET /v1/memory/search` (`server/phone_bridge/memory.py`,
+  чтение файлов, без `usage.jsonl`).
+- Vault: `~/.local/share/brain/vault` (`$BRAIN_HOME/vault`; тест-оверрайд `PHONE_BRIDGE_MEMORY_ROOT`). 2012 заметок
+  (`projects/<p>/sessions/*.md`, `user/*.md`) + `archive/`. Frontmatter (YAML): `id, scope, project, agent, date, pinned,
+  essence, claims[{subject,predicate,object,kind,confidence}], entities[{name,type,project,aliases}],
+  links[{from,rel,to}], supersedes[str]`. Около 10 100 уникальных сущностей, 2 226 встречаются в ≥2 заметках; ~12 000
+  связей (`part_of` 6024, `uses` 3291, `depends_on`, `runs_on`, `replaces` 229, …). `supersedes` — свободный текст,
+  не id.
+- `react-native-svg` есть; `react-native-webview` НЕТ (новая нативная зависимость → пересборка APK).
+- Пакет: `github.com/supermemoryai/supermemory/packages/memory-graph` (MIT). Ключевое: `DEFAULT_COLORS` в
+  `src/constants.ts` (bg `#0f1419`, memFill `#0D2034`, memStroke `#3B73B8`, edgeDerives `#FBBF24`,
+  edgeUpdates `#9B8AE6` (двойная линия), edgeExtends `#94A3B8` (пунктир), forgotten `#EF4444`, expiring `#F59E0B`,
+  recent `#10B981`); рендер `src/canvas/renderer.ts` (hexagon, strikethrough у `isLatest=false`, X у `isForgotten`,
+  LOD/стрейд рёбер при отдалении); тач-ввод `src/canvas/input-handler.ts` (есть тесты на пинч); данные —
+  `DocumentWithMemories[]` с `memoryEntries[].memoryRelations: Record<id,'updates'|'extends'|'derives'>`.
+
+## Контракт
+
+### Сервер: `GET /v1/memory/graph`
+Параметры: `project?` (фильтр), `minShared=2` (порог «сущность в ≥N заметках», 1 = все), `archived=1|0` (по умолч. 1),
+`limitDocs≤3000`. Ответ — формат, который пакет ест без адаптеров:
+```json
+{ "available": true,
+  "documents": [{ "id": "note:<note id>", "title": "…", "summary": "<essence>", "type": "hermes|claude|cursor|user",
+     "createdAt": "<date ISO>", "updatedAt": "…", "spaceContainerTag": "<project|user>",
+     "metadata": { "project": "…", "scope": "project|user", "pinned": false, "archived": false },
+     "memoryEntries": [{ "id": "ent:<norm name>@note:<id>", "memory": "<entity name>", "content": "<type · aliases>",
+        "spaceId": "<project>", "isLatest": true, "isForgotten": false, "isStatic": false, "version": 1,
+        "createdAt": "…", "updatedAt": "…", "memoryRelations": { "<other memory id>": "extends" } }] }],
+  "stats": { "documents": 0, "memories": 0, "edges": { "derives": 0, "updates": 0, "extends": 0 } },
+  "truncated": false }
+```
+Маппинг vault → Supermemory (единственное место правды — новый чистый модуль `server/phone_bridge/memgraph.py` + тест):
+
+| Vault | Узел/ребро графа | Вид |
+|---|---|---|
+| заметка (session / user fact) | document | карточка с иконкой агента, цвет кластера = проект |
+| сущность, упомянутая в заметке | memory этой заметки (`derives` doc→memory) | шестиугольник, жёлтое ребро |
+| та же сущность в других заметках | `extends` между её копиями (цепочка по дате) | серый пунктир — это и склеивает проекты в ОДИН граф |
+| `links[]` с rel `replaces`/`supersedes`, claim `kind: decision` с `corrected_to` | `updates` (новое → старое) | фиолетовая двойная линия; старая `isLatest:false` → перечёркнута |
+| прочие `links[]` (`part_of`, `uses`, `depends_on`, …) | `extends` между memory одной заметки | пунктир; имя rel — в поповере |
+| заметка в `archive/` | `isForgotten: true` у её memory | красная рамка + X |
+| `date` за последние 24 ч | — | зелёная рамка «new» (пакет сам) |
+| `pinned: true` | `metadata.pinned` | значок в поповере |
+
+Чтение только файлов (как `memory.py`), никакого `brain recall`, никаких записей; кэш в памяти по mtime каталога,
+построение в `asyncio.to_thread`. Лимиты: `MAX_NOTES`, `MAX_NOTE_BYTES` из `memory.py`; ответ ≤ ~8 МБ, иначе
+`truncated: true` и отсечение по старым датам.
+
+### Сервер: `GET /v1/memory/note?id=<note id>`
+Одна заметка для боковой панели: `{id, title, project, date, agent, essence, body (≤200 KB), claims, entities, links}`.
+`id` валидируется по индексу заметок (никаких путей от клиента → нет traversal).
+
+### Приложение
+- Зависимость `react-native-webview` (Expo-совместимая версия через `npx expo install`).
+- Бандл графа: `apps/mobile/web/memory-graph/` (React + `@supermemory/memory-graph`, esbuild → ОДИН
+  `apps/mobile/assets/memory-graph.html` с инлайн-JS, без сети). Скрипт `npm run build:graph`; html коммитится,
+  тест проверяет, что он есть и не тянет внешние URL.
+- `MemoryScreen` получает переключатель «Список | Граф» (поиск остаётся). `MemoryGraphView.tsx`: RN грузит
+  `/v1/memory/graph` сам (токен НИКОГДА не уходит в WebView), передаёт JSON через `postMessage`; WebView шлёт назад
+  `{type:'node.tap', id}` → нижний лист `MemoryNoteSheet` (`/v1/memory/note`). Фильтр-чипы проектов, поиск подсвечивает
+  узлы (пакет: `highlightDocumentIds`), легенда пакета включена, `variant="consumer"`.
+- Цвета — `DEFAULT_COLORS` пакета (владелец хочет «как в Supermemory»); фон тёмный независимо от темы приложения.
+- `originWhitelist` только `about:blank`/`file://`, `javaScriptEnabled`, без `allowFileAccessFromFileURLs` к чужим
+  путям; навигация WebView наружу запрещена (`onShouldStartLoadWithRequest` → false).
+
+## Решения
+- WebView вместо порта на Skia — владелец, 2026-11-29 (точность вида важнее нативности).
+- Один граф по умолчанию; фильтр проектов — опция, не раздел.
+- Порог `minShared=2` по умолчанию: ~2 000 заметок + ~2 200 общих сущностей → читаемо на Pixel 7; «все» — тумблер.
+
+## Критерии приёмки
+- `memgraph_test.py`: фикстура-vault (3 проекта, archive, replaces, общая сущность) → ожидаемые documents/рёбра всех
+  трёх типов, forgotten/isLatest; `/v1/memory/graph` и `/v1/memory/note` в `smoke_test.py` (401 без токена, 404 на чужой id).
+- `npm test` зелёный (новые `src/memory/graph.test.ts` — парсер ответа/фильтры — добавлены в скрипт `test`).
+- На реальном vault: ответ < 2 с, < 8 МБ; на телефоне граф открывается, пинч/пан/тап по узлу → лист заметки;
+  видны все три стиля линий, перечёркнутые и X-узлы (скриншот через adb в отчёт).
+
+## Риски
+- Объём: 10k+ узлов тормозит WebView → порог `minShared`, LOD пакета, `truncated`.
+- Пакет ориентирован на браузер (DOM/ResizeObserver) — внутри WebView это и есть браузер; проверить тач-жесты на Android.
+- Новая нативная зависимость → полная пересборка APK (батчить с другими нативными правками этой волны).
