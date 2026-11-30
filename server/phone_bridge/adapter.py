@@ -67,6 +67,7 @@ try:
     from . import kanban_actions as phone_kanban_actions
     from . import memory as phone_memory
     from . import memgraph as phone_memgraph
+    from . import phone_tools
     from . import search as phone_search
     from . import theme_sync as phone_themes
     from . import themes as phone_theme_catalog
@@ -82,6 +83,7 @@ except ImportError:  # loaded as a top-level module (tests)
     import kanban_actions as phone_kanban_actions  # type: ignore[no-redef]
     import memory as phone_memory  # type: ignore[no-redef]
     import memgraph as phone_memgraph  # type: ignore[no-redef]
+    import phone_tools  # type: ignore[no-redef]
     import search as phone_search  # type: ignore[no-redef]
     import theme_sync as phone_themes  # type: ignore[no-redef]
     import themes as phone_theme_catalog  # type: ignore[no-redef]
@@ -676,10 +678,14 @@ class UploadStore:
 # ── adapter ─────────────────────────────────────────────────────────────────
 
 class _Client:
-    __slots__ = ("ws", "device_id", "sessions")
+    __slots__ = ("ws", "device_id", "sessions", "phone_tools", "phone_tools_at")
 
     def __init__(self, ws: Any, device_id: str) -> None:
         self.ws, self.device_id, self.sessions = ws, device_id, set()   # empty set = every session
+        # MATE-A3: the tools this app can run for the agent (from `client.hello.phoneTools`). The background
+        # service's own socket never says, so it is never asked to do something it cannot.
+        self.phone_tools: set[str] = set()
+        self.phone_tools_at = 0.0
 
 
 class PhoneBridgeAdapter(BasePlatformAdapter):
@@ -700,6 +706,9 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         self._hub_id = hashlib.sha256(f"{socket.gethostname()}:{home}".encode()).hexdigest()[:12]
         self._dedup = MessageDeduplicator(max_size=1000, ttl_seconds=600)
         self._clients: set[_Client] = set()
+        # MATE-A3: agent → phone tools (phone_notify/ask/speak/timer/open_url/location).
+        self._phone_tools = phone_tools.PhoneToolHub(lambda: tuple(self._clients))
+        self._tools_secret: Optional[str] = None
         self._runner: Optional["web.AppRunner"] = None
         self._poll_task: Optional[asyncio.Task] = None
         self._wake = asyncio.Event()
@@ -813,6 +822,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             r.add_get("/pair/requests", self._h_pair_requests_list)
             r.add_post("/pair/requests/{rid}/{decision}", self._h_pair_decide)
             r.add_get("/v1/ws", self._h_ws)
+            # MATE-A3: the agent's phone tools call in here (this machine only, shared secret).
+            r.add_post(phone_tools.CALL_PATH, self._h_phone_tools_call)
             # T16: tus upload endpoints
             r.add_post("/v1/uploads", self._h_uploads_create)
             r.add_head("/v1/uploads/{uid}", self._h_uploads_head)
@@ -825,6 +836,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             site = TCPSite(self._runner, self._host, self._port, ssl_context=self._ssl_ctx)
             self._site = site
             await site.start()
+            self._tools_secret = await asyncio.to_thread(
+                phone_tools.write_runtime, self._bridge_home, port=self._port, host=self._host)
             self._poll_task = asyncio.create_task(self._poll_loop(), name="phone-bridge-poll")
             self._mark_connected()
             self._wire_plugin_handlers(None)
@@ -853,6 +866,9 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             except Exception:
                 pass
         self._clients.clear()
+        if self._tools_secret:
+            await asyncio.to_thread(phone_tools.remove_runtime, self._bridge_home, self._tools_secret)
+            self._tools_secret = None
         if self._runner:
             await self._runner.cleanup()
             self._runner = None
@@ -1135,7 +1151,8 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
     # http -----------------------------------------------------------------
     @web.middleware
     async def _auth_middleware(self, request: "web.Request", handler):
-        if (request.path in ("/v1/health", "/v1/pair/complete", "/v1/pair/start", "/v1/pair/request", "/pair", "/v1/ws")
+        if (request.path in ("/v1/health", "/v1/pair/complete", "/v1/pair/start", "/v1/pair/request", "/pair", "/v1/ws",
+                            phone_tools.CALL_PATH)
                 or request.path.startswith(("/v1/pair/request/", "/pair/requests", "/v1/uploads"))):
             return await handler(request)
         auth = request.headers.get("Authorization", "")
@@ -1312,6 +1329,23 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             return self._err(400, "VALIDATION_ERROR", "approve or deny")
         logger.info("[phone] pairing request %s: %s", r["name"], r["status"])
         return web.json_response({"ok": True, "status": r["status"]})
+
+    async def _h_phone_tools_call(self, request: "web.Request") -> "web.Response":
+        """The agent's ``phone_*`` tools (any thread, any gateway turn) land here: local machine + shared secret."""
+        given = request.headers.get(phone_tools.SECRET_HEADER, "")
+        if (not self._is_local(request) or not self._tools_secret
+                or not hmac.compare_digest(given.encode(), self._tools_secret.encode())):
+            return self._err(403, "LOCAL_ONLY", "phone tools are called from this PC only")
+        try:
+            body = await request.json()
+        except ValueError:
+            return self._err(400, "VALIDATION_ERROR", "JSON body expected")
+        if not isinstance(body, dict):
+            return self._err(400, "VALIDATION_ERROR", "JSON object expected")
+        tool = str(body.get("tool") or "")
+        if tool not in phone_tools.TOOLS:
+            return self._err(400, "VALIDATION_ERROR", f"unknown phone tool {tool!r}")
+        return web.json_response(await self._phone_tools.call(tool, body.get("args")))
 
     # T16: tus upload handlers --------------------------------------------------
     @staticmethod
@@ -2565,6 +2599,10 @@ load(); setInterval(load, 1500);
                         client.device_id = device_id
                         authenticated = True
                     client.sessions = {s for s in (frame.get("sessions") or []) if isinstance(s, str)}
+                    advertised = frame.get("phoneTools")
+                    client.phone_tools = ({t for t in advertised if isinstance(t, str) and t in phone_tools.TOOLS}
+                                          if isinstance(advertised, list) else set())
+                    client.phone_tools_at = time.time()
                     hello: dict[str, Any] = {"type": "server.hello", "apiVersion": API_VERSION,
                                               "cursor": self._cursor, "serverTime": _iso(time.time())}
                     if rotated:
@@ -2597,12 +2635,15 @@ load(); setInterval(load, 1500);
                     client.sessions |= {s for s in (frame.get("sessions") or []) if isinstance(s, str)}
                 elif kind == "client.unsubscribe":
                     client.sessions -= set(frame.get("sessions") or [])
+                elif kind in ("phone.ack", "phone.result") and authenticated:
+                    self._phone_tools.on_frame(client, frame)
                 elif kind == "ping":
                     await ws.send_json({"type": "pong", "ts": frame.get("ts") or int(time.time() * 1000)})
                 else:
                     await ws.send_json({"type": "error", "code": "WS_UNKNOWN_TYPE", "message": str(kind)})
         finally:
             self._clients.discard(client)
+            self._phone_tools.drop_client(client)
         return ws
 
 
@@ -2700,6 +2741,10 @@ def register(ctx) -> None:
         platform_hint=("You are talking to the user through their phone app. Replies are shown in a chat UI; "
                        "keep them concise. The same conversation is also available on their PC."),
     )
+    try:
+        phone_tools.register_tools(ctx, lambda: _hermes_home() / "phone_bridge")
+    except Exception as e:  # older Hermes without register_tool: the bridge itself still works
+        logger.info("[phone] agent phone tools unavailable: %s", e)
     try:
         ctx.register_system_prompt_section("phone-bridge.project", _project_prompt_section, max_chars=2000)
     except Exception as e:  # older Hermes without prompt sections: projects still list, just no context

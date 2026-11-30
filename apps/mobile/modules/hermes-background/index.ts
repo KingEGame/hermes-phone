@@ -15,6 +15,10 @@ interface NativeHermesBackground {
   nodeNotify?(key: string, title: string, text: string, options: string[], urgent: boolean, expiresInMs: number): void;
   nodeNotifyCancel?(key: string): void;
   takeNodeAnswers?(): Array<{ questionId: string; choice: string }>;
+  /** The agent's phone tools (MATE-A3, optional: an older APK lacks them). Results arrive as `onPhoneTool` events. */
+  phoneTimer?(seconds: number, label: string): string;
+  phoneSpeak?(id: string, text: string, language: string): void;
+  phoneLocation?(id: string): void;
   /** Desk mode (optional): window brightness 0..1 (negative = the system's), immersive system bars. */
   setDesk?(immersive: boolean, brightness: number): void;
   /** Mate node microphone (MP-N15, optional: an APK without it simply has no microphone). */
@@ -34,7 +38,7 @@ interface NativeHermesBackground {
   nodePresenceBurst?(id: number, request: Record<string, unknown>): string;
   nodePresenceState?(): string;
   addListener(
-    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer' | 'onNodeAudio' | 'onNodeTts' | 'onNodeFrame' | 'onNodePresence',
+    event: 'onSocketOpen' | 'onSocketMessage' | 'onSocketClose' | 'onNodeAnswer' | 'onNodeAudio' | 'onNodeTts' | 'onNodeFrame' | 'onNodePresence' | 'onPhoneTool',
     handler: (body: Record<string, unknown>) => void,
   ): { remove: () => void };
 }
@@ -85,6 +89,23 @@ export type NodePresenceNativeEvent =
       burst_ms: number;
       stage: string;
       reason: string;
+    };
+
+/**
+ * What native tells JS about a phone tool it ran (`onPhoneTool`, MATE-A3): the end of an utterance, or one coarse fix.
+ * `state` is `done | failed | denied | unavailable`; a position is only ever in a `done` location event.
+ */
+export type PhoneToolNativeEvent =
+  | { id: string; kind: 'speak'; state: 'done' | 'failed' | 'unavailable'; error?: string }
+  | {
+      id: string;
+      kind: 'location';
+      state: 'done' | 'failed' | 'denied' | 'unavailable';
+      error?: string;
+      latitude?: number;
+      longitude?: number;
+      accuracy_m?: number | null;
+      at?: number;
     };
 
 const native = requireOptionalNativeModule<NativeHermesBackground>('HermesBackground');
@@ -175,6 +196,41 @@ export const HermesBackground = {
   /** Fires when a card button was tapped; call `takeNodeAnswers()` in the handler. */
   onNodeAnswer(handler: () => void): (() => void) | undefined {
     return native?.addListener('onNodeAnswer', () => handler())?.remove;
+  },
+
+  // The agent's phone tools (MATE-A3). Each is false/`unavailable` in an APK that predates it.
+  phoneTimerAvailable: native?.phoneTimer != null,
+  phoneSpeakAvailable: native?.phoneSpeak != null,
+  phoneLocationAvailable: native?.phoneLocation != null,
+  /** Start the system clock's timer (no UI): `ok | unavailable | failed`. Only while the app is on screen. */
+  phoneTimer(seconds: number, label: string): 'ok' | 'unavailable' | 'failed' {
+    try {
+      const r = native?.phoneTimer?.(seconds, label);
+      return r === 'ok' || r === 'unavailable' ? r : 'failed';
+    } catch {
+      return 'failed';
+    }
+  },
+  /** Speak through Android's text-to-speech; the end comes as an `onPhoneTool` event with the same `id`. */
+  phoneSpeak(id: string, text: string, language: string): boolean {
+    try {
+      native?.phoneSpeak?.(id, text, language);
+      return native?.phoneSpeak != null;
+    } catch {
+      return false;
+    }
+  },
+  /** One coarse fix; the answer comes as an `onPhoneTool` event with the same `id`. */
+  phoneLocation(id: string): boolean {
+    try {
+      native?.phoneLocation?.(id);
+      return native?.phoneLocation != null;
+    } catch {
+      return false;
+    }
+  },
+  onPhoneTool(handler: (e: PhoneToolNativeEvent) => void): (() => void) | undefined {
+    return native?.addListener('onPhoneTool', (b) => handler(b as unknown as PhoneToolNativeEvent))?.remove;
   },
 
   // Mate node microphone (MP-N15). JS decides when (src/node/audio.ts); the samples never pass through JS: the native

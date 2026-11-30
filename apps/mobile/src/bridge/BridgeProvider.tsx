@@ -47,6 +47,7 @@ import type { Attachment, Health, PairCompleteResponse, Session } from './types'
 import { describeError } from './errors';
 import { resolveChatProject, isStaleProjectError, type ProjectContext } from './projectContext';
 import { addressKind, mergeAddresses, pickBest, type AddressKind } from './network';
+import { livePhoneTools } from '../phoneTools/live';
 
 export type Connection = 'unpaired' | 'connecting' | 'online' | 'offline' | 'revoked';
 
@@ -426,7 +427,13 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
       baseUrl,
       token: pairing.token,
       getSince: () => mirrorRef.current.cursor,
+      getPhoneTools: () => livePhoneTools.advertised(),
       onEvent: (ev) => {
+        // MATE-A3: the PC's agent asks this phone for something (notification, question, timer, …).
+        if (ev.type === 'phone.cmd') {
+          livePhoneTools.route(ev, (frame) => sock.send(frame));
+          return;
+        }
         update((s) => applyEvent(s, ev));
         // The PC is reachable again: everything typed while it was away goes out, oldest first.
         if (ev.type === 'server.hello') void flushRef.current();

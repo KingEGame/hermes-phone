@@ -5,6 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { BridgeProvider, useBridge } from './src/bridge/BridgeProvider';
 import { NodeProvider } from './src/node/NodeProvider';
+import { PhoneToolHost } from './src/phoneTools/PhoneToolHost';
 import './src/face/liveFace'; // the face follows the node channel from app start, not from first screen
 import './src/desk/liveDesk'; // the desk's asks and config follow the node channel from app start too
 import { useDeskEnabled } from './src/desk/deskPrefs';
@@ -86,6 +87,7 @@ export default function App() {
         <BridgeProvider>
           <NodeProvider>
             <RootContent />
+            <PhoneToolHost />
           </NodeProvider>
         </BridgeProvider>
       </ThemeProvider>

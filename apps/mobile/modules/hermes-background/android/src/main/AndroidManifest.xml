@@ -7,6 +7,10 @@
   <!-- Wi-Fi signal strength for the node status (no SSID, no location). -->
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
   <uses-permission android:name="android.permission.INTERNET" />
+  <!-- Agent phone tools (MATE-A3): `phone_timer` starts the system clock's timer; `phone_location` reads ONE coarse
+       (network) fix after the owner confirms on screen. No fine location, no background location. -->
+  <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
   <application>
     <service

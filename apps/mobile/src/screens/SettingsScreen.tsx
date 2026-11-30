@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { SecurityCard } from '../components/SecurityCard';
 import { NodeSettingsCard } from '../node/NodeSettingsCard';
+import { PhoneToolsCard } from '../phoneTools/PhoneToolsCard';
 import { DeskSettingsCard } from '../desk/DeskSettingsCard';
 import { HubSwitcher, hubName } from '../components/HubSwitcher';
 import { SttLanguagePicker } from '../components/SttLanguagePicker';
@@ -409,6 +410,8 @@ export function SettingsScreen({ navigation }: ScreenProps<'Settings'>) {
       </View>
 
       <NodeSettingsCard />
+
+      <PhoneToolsCard />
 
       <DeskSettingsCard onOpen={() => tabBarOf(navigation)?.navigate('Home', { screen: 'Desk' })} />
 

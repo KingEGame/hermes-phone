@@ -865,9 +865,23 @@ export interface WsApprovalResolved {
   chatId: string;
 }
 
+/**
+ * MATE-A3: the PC's agent asks THIS phone to do something (`phone_notify|ask|speak|timer|open_url|location`). The
+ * phone answers on the same socket with `phone.ack` right away and `phone.result` when done (see src/phoneTools).
+ * `args` are the server's normalized arguments; `ttlMs` is how long the agent is willing to wait.
+ */
+export interface WsPhoneCmd {
+  type: 'phone.cmd';
+  id: string;
+  tool: string;
+  args: unknown;
+  ttlMs: number;
+}
+
 export type WsServerEvent =
   | WsApprovalRequest
   | WsApprovalResolved
+  | WsPhoneCmd
   | WsLiveUpdate
   | WsLiveRemove
   | WsVoiceReply

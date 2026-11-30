@@ -246,7 +246,21 @@ class HermesBackgroundModule : Module() {
       }
     }
 
+    // The agent's phone tools (MATE-A3): what only native code can do. Results come back as `onPhoneTool` events.
+    Function("phoneTimer") { seconds: Int, label: String ->
+      PhoneTools.setTimer(context, seconds, label)
+    }
+
+    Function("phoneSpeak") { id: String, text: String, language: String ->
+      PhoneTools.speak(context, id, text, language)
+    }
+
+    Function("phoneLocation") { id: String ->
+      PhoneTools.location(context, id)
+    }
+
     OnCreate {
+      PhoneTools.onEvent = { emit("onPhoneTool", it) }
       NodeBridge.answerListener = { emit("onNodeAnswer", mapOf<String, Any?>()) }
       NodeAudio.onEvent = { emit("onNodeAudio", it) }
       NodePresence.onEvent = { emit("onNodePresence", it) }
@@ -254,6 +268,7 @@ class HermesBackgroundModule : Module() {
     }
 
     OnDestroy {
+      PhoneTools.release()
       NodeBridge.answerListener = null
       // A reloaded or destroyed JS runtime cannot supervise the microphone any more: it is released (fail closed).
       NodeAudio.onEvent = null
@@ -267,7 +282,7 @@ class HermesBackgroundModule : Module() {
 
     // Single Events(...) call: repeated calls overwrite eventsDefinition (last one wins),
     // and sendEvent() rejects any name not in the final list ("Unsupported event").
-    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer", "onNodeAudio", "onNodeTts", "onNodeFrame", "onNodePresence")
+    Events("onSocketOpen", "onSocketMessage", "onSocketClose", "onNodeAnswer", "onNodeAudio", "onNodeTts", "onNodeFrame", "onNodePresence", "onPhoneTool")
   }
 
   private val lastNodeFrameAt = java.util.concurrent.atomic.AtomicLong(0)
