@@ -18,8 +18,12 @@ export interface OutboxItem {
   tool?: string;
   board?: boolean;
   createdAt: number;
+  /** Failed tries because the PC answered with an error (5xx, busy, rate limit). */
   attempts: number;
+  /** Why the last try failed: `needs_pairing` (401/403) or `pc_error` (the PC answered with an error). */
   lastError?: string;
+  /** The PC asked to wait: no try before this time. */
+  nextAttemptAt?: number;
 }
 
 export const OUTBOX_LIMITS = {
@@ -29,7 +33,15 @@ export const OUTBOX_LIMITS = {
   maxAgeMs: 3 * 24 * 3600_000,
   /** The same text again within this window is the same request. */
   dedupeMs: 5 * 60_000,
+  /** Wait after the first PC error; doubles per failed attempt. */
+  backoffBaseMs: 30_000,
+  backoffMaxMs: 30 * 60_000,
 } as const;
+
+/** How long the head of the queue waits after its `attempts`-th failed try (30 s, 60 s, 120 s … capped). */
+export function backoffMs(attempts: number): number {
+  return Math.min(OUTBOX_LIMITS.backoffBaseMs * 2 ** Math.max(0, attempts - 1), OUTBOX_LIMITS.backoffMaxMs);
+}
 
 export interface OutboxStore {
   load(): Promise<string | null>;
@@ -75,6 +87,7 @@ export function parseItems(raw: string | null): OutboxItem[] {
         createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
         attempts: typeof o.attempts === 'number' ? o.attempts : 0,
         lastError: typeof o.lastError === 'string' ? o.lastError : undefined,
+        nextAttemptAt: typeof o.nextAttemptAt === 'number' ? o.nextAttemptAt : undefined,
       });
     }
     return out;
@@ -83,22 +96,38 @@ export function parseItems(raw: string | null): OutboxItem[] {
   }
 }
 
-/** Result of delivering one item. `retry` = the PC could not be reached (try later); `rejected` = it will never take it. */
-export type Delivery = 'sent' | 'retry' | 'rejected';
+/**
+ * Result of delivering one item:
+ * - `retry`    — the PC was not reached (no link, no answer): try on the next link;
+ * - `pairing`  — the PC refuses this phone (401/403): the phone must be paired again;
+ * - `backoff`  — the PC answered with an error (5xx, busy, rate limit): try later, counted;
+ * - `rejected` — the PC will never take this item (a 4xx about the item itself);
+ * - `sent`     — delivered.
+ */
+export type Delivery = 'sent' | 'retry' | 'rejected' | 'pairing' | 'backoff';
+
+/** Why a flush stopped early: no link, the PC refuses the phone, or the PC asked to wait. */
+export type StopReason = 'link' | 'pairing' | 'backoff';
 
 export interface FlushReport {
   sent: OutboxItem[];
   rejected: OutboxItem[];
+  /** Dropped as stale (older than three days) since the last report — never silently. */
+  dropped: OutboxItem[];
   /** Still waiting. */
   left: number;
-  /** The link was lost during the flush (the rest was not tried). */
+  /** The run stopped before the end (the rest was not tried). */
   stopped: boolean;
+  /** Why it stopped, and the item it stopped on. */
+  stop: { reason: StopReason; item: OutboxItem } | null;
 }
 
 export class MateOutbox {
   private items: OutboxItem[] = [];
   private loaded = false;
   private flushing: Promise<FlushReport> | null = null;
+  /** Dropped by `expire()` and not yet reported by an `add()` or a flush. */
+  private dropped: OutboxItem[] = [];
 
   constructor(
     private readonly store: OutboxStore,
@@ -115,12 +144,20 @@ export class MateOutbox {
     await this.store.save(JSON.stringify(this.items));
   }
 
-  /** Drop what is too old. Returns what was dropped. */
-  private expire(): OutboxItem[] {
+  /** Drop what is too old; it stays in `dropped` until a report takes it. */
+  private expire(): void {
     const cutoff = this.now() - OUTBOX_LIMITS.maxAgeMs;
-    const dropped = this.items.filter((i) => i.createdAt < cutoff);
-    if (dropped.length) this.items = this.items.filter((i) => i.createdAt >= cutoff);
-    return dropped;
+    const stale = this.items.filter((i) => i.createdAt < cutoff);
+    if (stale.length) {
+      this.items = this.items.filter((i) => i.createdAt >= cutoff);
+      this.dropped.push(...stale);
+    }
+  }
+
+  private takeDropped(): OutboxItem[] {
+    const out = this.dropped;
+    this.dropped = [];
+    return out;
   }
 
   async list(): Promise<OutboxItem[]> {
@@ -139,32 +176,42 @@ export class MateOutbox {
    */
   async add(item: OutboxItem): Promise<{ queued: boolean; duplicate: boolean; dropped: OutboxItem[] }> {
     await this.ensure();
-    const dropped = this.expire();
+    this.expire();
     const dup = this.items.find(
       (i) => i.kind === item.kind && i.tool === item.tool && i.text === item.text && item.createdAt - i.createdAt < OUTBOX_LIMITS.dedupeMs,
     );
     if (dup) {
       await this.persist();
-      return { queued: false, duplicate: true, dropped };
+      return { queued: false, duplicate: true, dropped: this.takeDropped() };
     }
     this.items.push(item);
+    const dropped = this.takeDropped();
     while (this.items.length > OUTBOX_LIMITS.maxItems) dropped.push(this.items.shift() as OutboxItem);
     await this.persist();
     return { queued: true, duplicate: false, dropped };
   }
 
   /**
-   * Deliver everything in order. A `retry` stops the run (order matters: "do X" then "cancel X"), a `rejected` item
-   * is dropped and the run goes on. Concurrent calls share one run.
+   * Deliver everything in order. A `retry`, `pairing` or `backoff` stops the run (order matters: "do X" then "cancel
+   * X"); a `rejected` item is dropped and the run goes on. A head item inside its backoff window stops the run
+   * without a request. Concurrent calls share one run.
    */
   flush(deliver: (item: OutboxItem) => Promise<Delivery>): Promise<FlushReport> {
     if (this.flushing) return this.flushing;
     const run = (async (): Promise<FlushReport> => {
       await this.ensure();
       this.expire();
-      const report: FlushReport = { sent: [], rejected: [], left: 0, stopped: false };
+      const report: FlushReport = { sent: [], rejected: [], dropped: this.takeDropped(), left: 0, stopped: false, stop: null };
+      const stopOn = (reason: StopReason, item: OutboxItem): void => {
+        report.stopped = true;
+        report.stop = { reason, item };
+      };
       while (this.items.length) {
         const item = this.items[0];
+        if (item.nextAttemptAt !== undefined && item.nextAttemptAt > this.now()) {
+          stopOn('backoff', item);
+          break;
+        }
         let outcome: Delivery;
         try {
           outcome = await deliver(item);
@@ -181,8 +228,20 @@ export class MateOutbox {
           item.attempts += 1;
           report.rejected.push(item);
         } else {
-          // PC unreachable: not the item's fault, nothing is counted against it; try again on the next link.
-          report.stopped = true;
+          // Nothing is lost and nothing is counted for a missing link. The PC's own answers are recorded on the item:
+          // a refused phone (pairing) waits for a new pairing; an error answer (backoff) waits and is counted.
+          if (outcome === 'pairing') {
+            item.lastError = 'needs_pairing';
+            stopOn('pairing', item);
+          } else if (outcome === 'backoff') {
+            item.attempts += 1;
+            item.lastError = 'pc_error';
+            item.nextAttemptAt = this.now() + backoffMs(item.attempts);
+            stopOn('backoff', item);
+          } else {
+            stopOn('link', item);
+          }
+          await this.persist();
           break;
         }
         await this.persist();
