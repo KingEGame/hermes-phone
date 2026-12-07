@@ -48,12 +48,13 @@ except ImportError:  # pragma: no cover
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult, cache_media_bytes_async
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.platforms.helpers import MessageDeduplicator
 from gateway.platforms._shared import get_scoped_secret as _secret
 
 try:
+    from .dedup import DurableDeduplicator
     from .projects import ChatProjects, ProjectIndex, prompt_section
 except ImportError:  # loaded as a top-level module (tests)
+    from dedup import DurableDeduplicator  # type: ignore[no-redef]
     from projects import ChatProjects, ProjectIndex, prompt_section  # type: ignore[no-redef]
 
 try:
@@ -97,6 +98,9 @@ API_VERSION = 1
 DEFAULT_PORT = 8097
 POLL_INTERVAL_S = 0.5
 PAIR_REQUEST_TTL_S = 120
+# Longest outbox id the create route keeps as an idempotency key (the phone's ids are short uuids).
+MAX_IDEMPOTENCY_KEY = 128
+_UNREAD = object()   # "the route did not parse the request body itself"
 ADDRESS_CACHE_S = 60
 PAIR_TTL_S = 300
 PAIR_MAX_ATTEMPTS = 5          # per client IP per minute
@@ -706,7 +710,9 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
         self._bridge_home.mkdir(parents=True, exist_ok=True)
         self._devices = DeviceStore(Path(extra.get("devices_path") or self._bridge_home / "devices.json"))
         self._hub_id = hashlib.sha256(f"{socket.gethostname()}:{home}".encode()).hexdigest()[:12]
-        self._dedup = MessageDeduplicator(max_size=1000, ttl_seconds=600)
+        # Durable (sqlite, 3 days): a repeat after a restart or a late retry is still a duplicate.
+        self._dedup = DurableDeduplicator(self._bridge_home / "dedup.sqlite3")
+        self._create_lock = asyncio.Lock()   # serialises keyed kanban creates (check → create → remember)
         self._clients: set[_Client] = set()
         # MATE-A3: agent → phone tools (phone_notify/ask/speak/timer/open_url/location).
         self._phone_tools = phone_tools.PhoneToolHub(lambda: tuple(self._clients))
@@ -2004,16 +2010,19 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             return self._err(e.status, e.code, e.message)
         return web.json_response(res)
 
-    async def _kanban_write(self, request: "web.Request", action: str, board: str, tid: Optional[str], run) -> "web.Response":
+    async def _kanban_write(self, request: "web.Request", action: str, board: str, tid: Optional[str], run,
+                            body: Any = _UNREAD) -> "web.Response":
         """Shared tail of the kanban write routes: parse JSON, run the CLI action, audit, announce.
 
         The audit line names the action, board, card and device — never the text of a comment or a
-        body. ``kanban.changed`` goes to every connected phone after the CLI reported success.
+        body. ``kanban.changed`` goes to every connected phone after the CLI reported success. A route that
+        already read the JSON passes it as ``body`` (the request body can be read only once).
         """
-        try:
-            body = await request.json() if request.can_read_body else {}
-        except ValueError:
-            return self._err(400, "VALIDATION_ERROR", "invalid JSON")
+        if body is _UNREAD:
+            try:
+                body = await request.json() if request.can_read_body else {}
+            except ValueError:
+                return self._err(400, "VALIDATION_ERROR", "invalid JSON")
         try:
             res = await run(body)
         except phone_kanban_actions.Rejected as e:
@@ -2047,10 +2056,41 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             self._home, board, tid, body))
 
     async def _h_kanban_create(self, request: "web.Request") -> "web.Response":
-        """``POST /v1/kanban/{board}/tasks {title, body?, assignee?, priority?, parent?}`` → ``hermes kanban create``."""
+        """``POST /v1/kanban/{board}/tasks {title, body?, assignee?, priority?, parent?, idempotency_key?}`` → ``hermes kanban create``.
+
+        ``idempotency_key`` (the phone's outbox id) makes a repeat harmless: the first create's card id is kept in
+        the durable dedup store for 3 days, and a repeat answers that card with ``duplicate: true`` — no second
+        ``hermes kanban create`` and no second card.
+        """
         board = str(request.match_info.get("board") or "").strip()
-        return await self._kanban_write(request, "create", board, None, lambda body: phone_kanban_actions.create_card(
-            self._home, board, body))
+        try:
+            payload = await request.json() if request.can_read_body else {}
+        except ValueError:
+            return self._err(400, "VALIDATION_ERROR", "invalid JSON")
+        key = payload.get("idempotency_key") if isinstance(payload, dict) else None
+
+        def create(body):
+            return phone_kanban_actions.create_card(self._home, board, body)
+
+        if key is None or key == "":
+            return await self._kanban_write(request, "create", board, None, create, payload)
+        if not isinstance(key, str) or len(key) > MAX_IDEMPOTENCY_KEY or "\x00" in key:
+            return self._err(400, "VALIDATION_ERROR", "idempotency_key looks wrong")
+        scope = f"kanban:{board}"
+        async with self._create_lock:
+            live, card = self._dedup.get(scope, key)
+            if live:
+                return web.json_response({"ok": True, "stdout_tail": "", "code": 0, "timedOut": False,
+                                          "taskId": card or None, "board": board, "action": "create",
+                                          "duplicate": True})
+
+            async def create_and_remember(body):
+                res = await create(body)
+                if res.get("ok"):
+                    self._dedup.put(scope, key, res.get("taskId") or "")
+                return res
+
+            return await self._kanban_write(request, "create", board, None, create_and_remember, payload)
 
     async def _h_kanban_assignees(self, request: "web.Request") -> "web.Response":
         """``GET /v1/kanban/assignees[?board=]`` — who a new card can be given to (``hermes kanban assignees``)."""
@@ -2507,7 +2547,7 @@ load(); setInterval(load, 1500);
         if isinstance(parsed, web.Response):
             return parsed
         text, msg_id, media, voice = parsed
-        if self._dedup.is_duplicate(msg_id):
+        if self._dedup.is_duplicate("msg", msg_id):
             return web.json_response({"accepted": True, "duplicate": True, "chatId": chat_id, "messageId": msg_id})
         if voice is not None:
             self._set_voice_replies(chat_id, voice)
@@ -2579,7 +2619,7 @@ load(); setInterval(load, 1500);
         if isinstance(parsed, web.Response):
             return parsed
         text, msg_id, media, voice = parsed
-        if self._dedup.is_duplicate(msg_id):
+        if self._dedup.is_duplicate("msg", msg_id):
             return web.json_response({"accepted": True, "duplicate": True, "sessionId": sid, "messageId": msg_id})
         holder = await asyncio.to_thread(self._state.lease_holder, sid)
         if holder and "platform=phone" not in holder:

@@ -679,6 +679,8 @@ export interface KanbanActionResponse {
   taskId: string | null;
   board: string;
   action: 'comment' | 'status' | 'create';
+  /** Create only: the idempotency key was seen before; `taskId` is the card made by the first request. */
+  duplicate?: boolean;
   /** Status moves only: where the card was and where it was asked to go. */
   from?: string;
   to?: string;
@@ -699,6 +701,8 @@ export interface KanbanCreateRequest {
   parent?: string | string[];
   /** A rough idea: the specifier agent rewrites it into a proper card. */
   triage?: boolean;
+  /** The phone's outbox id: a repeat with the same key answers the first card (`duplicate: true`), no second card. */
+  idempotency_key?: string;
 }
 
 export interface KanbanAssignee {

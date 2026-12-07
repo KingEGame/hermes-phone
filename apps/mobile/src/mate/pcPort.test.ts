@@ -6,6 +6,8 @@ import { bridgePcPort, type ChatSlot, type PcPortDeps } from './pcPort';
 function rig() {
   let slot: string | null = null;
   const calls: string[] = [];
+  const cards: string[] = [];
+  const cardByKey = new Map<string, string>();
   let n = 0;
   const sendFail: unknown[] = [];
   const chat: ChatSlot = { get: async () => slot, set: async (v) => void (slot = v) };
@@ -24,13 +26,19 @@ function rig() {
       calls.push(`kanban ${q.status}`);
       return { board: 'work', boards: [], status: null, items: [], counts: {}, columns: [] } as never;
     },
-    kanbanCreate: async (board: string, req: { title: string; triage?: boolean }) => {
-      calls.push(`create ${board} ${req.triage} ${req.title}`);
-      return {} as never;
+    // Like the PC's create route: the first card per idempotency key is kept, a repeat answers that card.
+    kanbanCreate: async (board: string, req: { title: string; triage?: boolean; idempotency_key?: string }) => {
+      calls.push(`create ${board} ${req.triage} ${req.title} ${req.idempotency_key ?? '-'}`);
+      const key = req.idempotency_key;
+      if (key && cardByKey.has(key)) return { taskId: cardByKey.get(key), duplicate: true } as never;
+      const taskId = `t${cards.length + 1}`;
+      cards.push(req.title);
+      if (key) cardByKey.set(key, taskId);
+      return { taskId } as never;
     },
   };
   const deps: PcPortDeps = { client: () => client as never, online: () => true, chat };
-  return { port: bridgePcPort(deps), calls, sendFail, getSlot: () => slot, client };
+  return { port: bridgePcPort(deps), calls, cards, sendFail, getSlot: () => slot, client };
 }
 
 describe('pc port', () => {
@@ -66,7 +74,22 @@ describe('pc port', () => {
   it('a board task is a triage card on the board the PC calls active', async () => {
     const r = rig();
     await r.port.createCard('собрать', 'подробно', 'id9');
-    assert.deepEqual(r.calls, ['kanban triage', 'create work true собрать']);
+    assert.deepEqual(r.calls, ['kanban triage', 'create work true собрать id9']);
+  });
+
+  it('the same outbox id twice is one card (a repeat after the app was killed is not a second task)', async () => {
+    const r = rig();
+    await r.port.createCard('собрать', 'подробно', 'id9');
+    await r.port.createCard('собрать', 'подробно', 'id9');
+    assert.equal(r.cards.length, 1);
+    assert.deepEqual(r.calls.filter((c) => c.startsWith('create')), ['create work true собрать id9', 'create work true собрать id9']);
+  });
+
+  it('two different outbox ids are two cards', async () => {
+    const r = rig();
+    await r.port.createCard('раз', 'подробно', 'id1');
+    await r.port.createCard('два', 'подробно', 'id2');
+    assert.deepEqual(r.cards, ['раз', 'два']);
   });
 
   it('no board on the PC is a refusal the outbox can drop', async () => {

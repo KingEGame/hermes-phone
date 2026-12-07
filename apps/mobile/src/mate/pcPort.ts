@@ -58,11 +58,13 @@ export function bridgePcPort(deps: PcPortDeps): PcPort {
       }
     },
 
-    async createCard(title, body) {
+    async createCard(title, body, id) {
       // `status=triage` keeps the payload small; the answer still names the board the PC treats as active.
       const page = await deps.client().kanban({ status: 'triage' });
       if (!page.board) throw Object.assign(new Error('the PC has no task board'), { status: 404 });
-      await deps.client().kanbanCreate(page.board, { title, body, triage: true });
+      // The outbox id is the idempotency key: after a crash between the create and the outbox ack, the repeat
+      // gets the first card back (`duplicate: true`) instead of a second one.
+      await deps.client().kanbanCreate(page.board, { title, body, triage: true, idempotency_key: id });
     },
   };
 }
