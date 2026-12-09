@@ -1167,7 +1167,7 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
     async def _auth_middleware(self, request: "web.Request", handler):
         if (request.path in ("/v1/health", "/v1/pair/complete", "/v1/pair/start", "/v1/pair/request", "/pair", "/v1/ws",
                             phone_tools.CALL_PATH)
-                or request.path.startswith(("/v1/pair/request/", "/pair/requests", "/v1/uploads"))):
+                or request.path.startswith(("/v1/pair/request/", "/pair/requests"))):
             return await handler(request)
         auth = request.headers.get("Authorization", "")
         token = auth[7:].strip() if auth.startswith("Bearer ") else ""
@@ -1443,6 +1443,9 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             return self._err(400, "VALIDATION_ERROR", "empty chunk")
         if len(chunk) > CHUNK_SIZE_MAX:
             return self._err(413, "CHUNK_TOO_LARGE", f"max chunk size is {CHUNK_SIZE_MAX} bytes")
+        # Read the state BEFORE the write: append() removes the .json once the file is complete,
+        # so info() afterwards would answer offset 0 and no Upload-Completed for the last chunk.
+        before = await asyncio.to_thread(self._uploads.info, uid)
         error = await asyncio.to_thread(self._uploads.append, uid, chunk, offset, expected)
         if error:
             if "checksum mismatch" in error.lower():
@@ -1452,9 +1455,9 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             if "not found" in error.lower():
                 return self._err(404, "UPLOAD_NOT_FOUND", error)
             return self._err(400, "UPLOAD_ERROR", error)
-        meta = await asyncio.to_thread(self._uploads.info, uid)
-        offset = meta.get("offset", 0) if meta else 0
-        complete = meta.get("complete", False) if meta else False
+        # append() accepted the chunk only at offset == stored offset, so the new offset is exact.
+        offset = offset + len(chunk)
+        complete = bool(before) and offset >= int(before.get("size", 0))
         resp = web.Response(headers={"Upload-Offset": str(offset)})
         if complete:
             resp.headers["Upload-Completed"] = "1"
