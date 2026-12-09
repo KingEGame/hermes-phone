@@ -147,16 +147,40 @@ export async function markFailed(id: number, error: string): Promise<void> {
   );
 }
 
-export async function pruneAcked(olderThanMs = 24 * 60 * 60 * 1000): Promise<void> {
+/** An acked recording stays on the phone this long after the ack, then its file and row go (decision #85). */
+export const ACKED_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Remove acked recordings older than `olderThanMs`: the file first, then the row. A file that cannot
+ * be deleted keeps its row, so the next run retries it. Returns the number of rows removed.
+ */
+export async function pruneAcked(olderThanMs = ACKED_RETENTION_MS): Promise<number> {
   const d = await getDb();
-  await d.runAsync(
-    `DELETE FROM outbox WHERE state = 'acked' AND acked_at IS NOT NULL AND acked_at < ?`,
+  const due = await d.getAllAsync<{ id: number; path: string }>(
+    `SELECT id, path FROM outbox WHERE state = 'acked' AND acked_at IS NOT NULL AND acked_at < ?`,
     Date.now() - olderThanMs,
   );
+  let removed = 0;
+  for (const row of due) {
+    try {
+      await FileSystem.deleteAsync(row.path, { idempotent: true });
+    } catch {
+      continue;
+    }
+    await d.runAsync(`DELETE FROM outbox WHERE id = ?`, row.id);
+    removed++;
+  }
+  return removed;
 }
 
 /** Process the upload queue: send all pending files via tus (one at a time). */
 export async function processQueue(client: BridgeClient): Promise<{ ok: number; fail: number }> {
+  // Expired acked files go first; a failure here must not block the uploads (retried next run).
+  try {
+    await pruneAcked();
+  } catch {
+    // ignored on purpose
+  }
   const pending = await pendingUploads();
   if (!pending.length) return { ok: 0, fail: 0 };
 
@@ -179,7 +203,6 @@ export async function processQueue(client: BridgeClient): Promise<{ ok: number; 
 
       if (resp.complete) {
         await markAcked(row.id);
-        await FileSystem.deleteAsync(row.path, { idempotent: true });
         ok++;
         continue;
       }
@@ -217,7 +240,6 @@ export async function processQueue(client: BridgeClient): Promise<{ ok: number; 
       }
 
       await markAcked(row.id);
-      await FileSystem.deleteAsync(row.path, { idempotent: true });
       ok++;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
