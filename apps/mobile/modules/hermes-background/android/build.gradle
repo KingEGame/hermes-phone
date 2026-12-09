@@ -25,6 +25,8 @@ dependencies {
   // Same OkHttp React Native already ships (one copy in the APK).
   implementation 'com.squareup.okhttp3:okhttp:4.9.2'
   implementation 'androidx.core:core:1.13.1'
+  // FIX-126b: unfinished recording uploads continue after a reboot (BootReceiver → OutboxResumeWorker), without the app open.
+  implementation 'androidx.work:work-runtime:2.11.2'
   // MP-N15: Silero VAD (assets/silero_vad.onnx) for the node microphone's gate. The `ai.onnxruntime` API is the same as the
   // desktop jar, which is how SileroOrt is checked against the reference on a JVM (scripts/kotlin-jvm-harness.sh).
   implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'

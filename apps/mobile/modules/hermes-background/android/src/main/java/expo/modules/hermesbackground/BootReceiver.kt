@@ -12,6 +12,12 @@ class BootReceiver : BroadcastReceiver() {
     // phone is not paired and the service has nothing to restart.
     NodeBridge.noteStart(context, intent.action)
     if (BridgePrefs.load(context) == null) return
+    // FIX-126b: an upload the reboot interrupted continues without the app open (WorkManager waits for a link).
+    try {
+      OutboxResumeWorker.enqueue(context)
+    } catch (e: Exception) {
+      Log.w("HermesBackground", "cannot queue the upload resume: ${e.message}")
+    }
     try {
       HermesBridgeService.start(context)
     } catch (e: Exception) {
