@@ -53,8 +53,12 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 def _git(cwd, *args):
-    """Fixture repositories are built with the real git binary — no hand-written status strings."""
-    env = dict(os.environ, GIT_AUTHOR_NAME="smoke", GIT_AUTHOR_EMAIL="smoke@example.com",
+    """Fixture repositories are built with the real git binary — no hand-written status strings.
+    GIT_DIR & co. are dropped (set when this runs from a git hook) so git stays inside ``cwd``."""
+    poison = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE")
+    env = {k: v for k, v in os.environ.items() if k not in poison}
+    env.update(GIT_AUTHOR_NAME="smoke", GIT_AUTHOR_EMAIL="smoke@example.com",
                GIT_COMMITTER_NAME="smoke", GIT_COMMITTER_EMAIL="smoke@example.com")
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
                           env=env, check=False)

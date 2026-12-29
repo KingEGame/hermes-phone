@@ -26,7 +26,10 @@ _GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
 
 
 def _git(cwd, *args):
-    env = dict(os.environ, **_GIT_ENV)
+    # The fixture repo is a temp dir: drop GIT_DIR & co. (set when this runs from a git hook, e.g.
+    # the pre-push release gate) so git never writes into the repository being pushed.
+    env = {k: v for k, v in os.environ.items() if k not in gv._POISON}
+    env.update(_GIT_ENV)
     return subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(cwd), *args],
                           capture_output=True, env=env, check=False)
 

@@ -6,6 +6,12 @@
 # Full output: .gate/last-run.log
 set -uo pipefail
 
+# Run from a git hook (pre-push), git exports GIT_DIR & co.; any test that runs `git init` in a
+# temp dir would then write into the repository being pushed (it once set core.bare=true and
+# committed onto the pushed branch). Tests get a clean git environment.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 mkdir -p .gate
