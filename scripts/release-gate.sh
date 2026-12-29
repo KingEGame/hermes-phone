@@ -14,6 +14,14 @@ LOG=".gate/last-run.log"
 
 if [ -t 1 ]; then G=$'\e[32m'; R=$'\e[31m'; D=$'\e[2m'; B=$'\e[1m'; N=$'\e[0m'; else G=; R=; D=; B=; N=; fi
 
+# The theme watcher reads config.yaml with PyYAML. On this PC `python3` in agent shells can be a venv
+# without it, so take the first interpreter that has it (stays `python3` where nothing does: the step
+# then fails with the real ModuleNotFoundError instead of being skipped).
+PY_YAML=python3
+for cand in python3 /usr/bin/python3; do
+  if "$cand" -c 'import yaml' >/dev/null 2>&1; then PY_YAML="$cand"; break; fi
+done
+
 STEPS=(
   # Mobile: tsc --noEmit + node:test suites (bridge client, mirror, format, markdown, lock policy).
   "test:mobile|npm test"
@@ -43,7 +51,7 @@ STEPS=(
   # Kanban writes (comment / move / create) via `hermes kanban`: fake CLI on PATH + a throw-away kanban home.
   "test:server-kanban-actions|python3 server/phone_bridge/kanban_actions_test.py"
   # PC theme sync over WS: config.yaml reader + change watcher (fixture config only).
-  "test:server-theme|python3 server/phone_bridge/theme_sync_test.py"
+  "test:server-theme|$PY_YAML server/phone_bridge/theme_sync_test.py"
   # Agent phone tools (MATE-A3): arguments, the hub on a fake socket, runtime file, registration (stdlib only).
   "test:server-phone-tools|python3 server/phone_bridge/phone_tools_test.py"
   # T16+: a release must embed the PC's real bridge root CA, never the placeholder.
