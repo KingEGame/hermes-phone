@@ -1,0 +1,32 @@
+{
+  "ts": "2026-11-21T21:20:00-05:00",
+  "stale_after_s": 180,
+  "source": "node.pixel7",
+  "device": "pixel7",
+  "motion": {
+    "state": "still"
+  },
+  "light": {
+    "bucket": "normal",
+    "lux": 180
+  },
+  "notif": {
+    "total": 7,
+    "apps": [
+      {
+        "app": "Telegram",
+        "n": 4
+      },
+      {
+        "app": "Gmail",
+        "n": 3
+      }
+    ]
+  },
+  "usage": {
+    "window_min": 60,
+    "screen_on_min": 12,
+    "switches": 31,
+    "longest_focus_min": 9
+  }
+}

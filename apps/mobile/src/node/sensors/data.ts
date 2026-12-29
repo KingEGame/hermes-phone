@@ -19,19 +19,17 @@ export const TALLY_MAX = 500;
 export const MIN_GAP_MS = 5_000;
 export const HEARTBEAT_MS = 60_000;
 
-/** An app's display label as it goes on the wire: no control characters, collapsed spaces, at most 24 characters. */
+/**
+ * An app's display label as it goes on the wire. The gateway accepts only a name — Unicode letters, digits, `_`, `.`, `-`
+ * and space, 1..24 code points (Mate `SENSOR_APP_LABEL_RE`) — so every other character (control characters, quotes, colon,
+ * brackets, emoji, an ellipsis) becomes a space, spaces collapse and are trimmed, and a long label is cut at 24 code points
+ * (no ellipsis: `…` is not a name character and the gateway would refuse the whole frame).
+ */
 export function cleanAppLabel(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  // eslint-disable-next-line no-control-regex
-  const flat = raw.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (flat.length <= SENSOR_APP_LABEL_MAX) return flat;
-  // The wire counts UTF-16 units: cut by code point so a surrogate pair is never split, and leave room for the ellipsis.
-  let cut = '';
-  for (const ch of flat) {
-    if (cut.length + ch.length > SENSOR_APP_LABEL_MAX - 1) break;
-    cut += ch;
-  }
-  return cut.trimEnd() + '…';
+  const flat = raw.replace(/[^\p{L}\p{N}_.\- ]+/gu, ' ').replace(/ {2,}/g, ' ').trim();
+  // Cut by code point (the gateway counts code points, and a surrogate pair is never split).
+  return [...flat].slice(0, SENSOR_APP_LABEL_MAX).join('').trimEnd();
 }
 
 export type NotifInput =
@@ -133,7 +131,10 @@ export function buildSensorsPayload(p: SensorParts): SensorsPayload | null {
   if (p.usage !== null) out.usage = { ...p.usage };
   if (p.notif !== null) {
     const apps = p.notif.apps.slice(0, SENSOR_NOTIF_APPS_MAX).map((a) => ({ app: cleanAppLabel(a.app), n: Math.min(9999, Math.max(1, Math.round(a.n))) })).filter((a) => a.app);
-    out.notif = { total: Math.min(9999, Math.max(0, Math.round(p.notif.total))), apps };
+    const total = Math.min(9999, Math.max(0, Math.round(p.notif.total)));
+    // The gateway refuses a total below the sum of the apps' counts: keep the total, drop the smallest apps (the tail) until it holds.
+    while (apps.length > 0 && apps.reduce((sum, a) => sum + a.n, 0) > total) apps.pop();
+    out.notif = { total, apps };
     while (utf8Size(JSON.stringify(out)) > LIVE_PAYLOAD_MAX && out.notif.apps.length > 0) out.notif.apps.pop();
   }
   return out;

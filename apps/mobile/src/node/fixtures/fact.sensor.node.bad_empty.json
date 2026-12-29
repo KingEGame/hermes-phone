@@ -1,0 +1,8 @@
+{
+  "type": "event",
+  "topic": "fact.sensor.node",
+  "id": "n-3f9c1c2e-L000104",
+  "ts": 1795300405000,
+  "live": true,
+  "payload": {}
+}

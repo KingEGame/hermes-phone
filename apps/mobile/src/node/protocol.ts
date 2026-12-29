@@ -138,6 +138,11 @@ export const SENSORS_CAPABILITY = 'sensors';
 export const LIVE_TOPICS = ['fact.presence.node', 'fact.voice.level', 'fact.sensor.node'] as const;
 /** A live frame's payload is numbers and labels, never pixels: at most this many bytes. */
 export const LIVE_PAYLOAD_MAX = 512;
+/** Per-topic override of the live cap (Mate `LIVE_PAYLOAD_MAX_BY_TOPIC`, FIX-50 AUD-1-10): the largest `fact.sensor.node` the schema allows is 529 B. */
+export const LIVE_PAYLOAD_MAX_BY_TOPIC: Readonly<Record<string, number>> = { 'fact.sensor.node': 768 };
+export function livePayloadMax(topic: string): number {
+  return LIVE_PAYLOAD_MAX_BY_TOPIC[topic] ?? LIVE_PAYLOAD_MAX;
+}
 export const PRESENCE_POSTURES = ['upright', 'leaning', 'hunched'] as const;
 export const PRESENCE_TOPIC = 'fact.presence.node';
 
@@ -905,11 +910,16 @@ function checkPresence(p: Obj): void {
 }
 
 const SENSORS_KEYS = ['motion', 'light', 'notif', 'usage'] as const;
+/**
+ * An app label is a name: letters, digits, `_`, `.`, `-`, space (Mate `SENSOR_APP_LABEL_RE`, FIX-50 AUD-1-09). Whole-string
+ * match (`^…$` without the `m` flag: JS `$` does not accept a trailing newline); `\w` of Python str = Unicode letters/digits/`_`.
+ */
+const SENSOR_APP_LABEL_RE = /^[\p{L}\p{N}_.\- ]{1,24}$/u;
 
 /** `fact.sensor.node`: a closed list of keys at every level, so a field that could carry content can never be added by accident. */
 function checkSensors(p: Obj): void {
   const only = (o: Obj, keys: readonly string[], w: string) => {
-    for (const k of Object.keys(o)) if (!keys.includes(k)) fail(`${w}${k}: not a sensors field`);
+    for (const k of Object.keys(o)) if (!keys.includes(k)) fail(`${w}${k.slice(0, 32)}: not a sensors field`);
   };
   only(p, SENSORS_KEYS, 'payload.');
   const motion = obj(p, 'motion', { required: false, where: 'payload.' });
@@ -928,13 +938,18 @@ function checkSensors(p: Obj): void {
   const notif = obj(p, 'notif', { required: false, where: 'payload.' });
   if (notif) {
     only(notif, ['total', 'apps'], 'payload.notif.');
-    int(notif, 'total', { lo: 0, hi: 9999, where: 'payload.notif.' });
+    const total = int(notif, 'total', { lo: 0, hi: 9999, where: 'payload.notif.' })!;
+    let appsSum = 0;
     for (const a of list(notif, 'apps', SENSOR_NOTIF_APPS_MAX, { where: 'payload.notif.' })!) {
       if (!isObj(a)) fail('payload.notif.apps: items must be objects');
       only(a, ['app', 'n'], 'payload.notif.apps.');
-      str(a, 'app', { max: SENSOR_APP_LABEL_MAX, min: 1, where: 'payload.notif.apps.' });
-      int(a, 'n', { lo: 1, hi: 9999, where: 'payload.notif.apps.' });
+      // Mate counts code points (Python len), JS .length counts UTF-16 units: check the label by code points.
+      const label = str(a, 'app', { max: 2 * SENSOR_APP_LABEL_MAX, min: 1, where: 'payload.notif.apps.' })!;
+      if ([...label].length > SENSOR_APP_LABEL_MAX) fail('payload.notif.apps.app: too long');
+      if (!SENSOR_APP_LABEL_RE.test(label)) fail('payload.notif.apps.app: not a name (letters, digits, . - _ and spaces)');
+      appsSum += int(a, 'n', { lo: 1, hi: 9999, where: 'payload.notif.apps.' })!;
     }
+    if (total < appsSum) fail("payload.notif.total: below the sum of the apps' n");
   }
   const usage = obj(p, 'usage', { required: false, where: 'payload.' });
   if (usage) {
@@ -972,7 +987,12 @@ function checkEvent(f: Obj, direction?: Direction): void {
     if (live !== true) int(f, 'seq', { lo: 1 });
   } else if (f.seq !== undefined && f.seq !== null) int(f, 'seq', { lo: 1 });
   if (live === true && f.seq !== undefined && f.seq !== null) fail('seq: a live frame has none');
-  if (live === true && direction !== 'gw->node' && utf8Size(JSON.stringify(payload)) > LIVE_PAYLOAD_MAX) fail(`payload: a live frame carries at most ${LIVE_PAYLOAD_MAX} bytes`);
+  if (live === true && direction !== 'gw->node') {
+    const cap = livePayloadMax(topic);
+    if (utf8Size(JSON.stringify(payload)) > cap) fail(`payload: a live frame carries at most ${cap} bytes`);
+  }
+  // An empty snapshot is not a reading (Mate FIX-50 AUD-1-09): nothing to publish.
+  if (topic === SENSORS_TOPIC && !SENSORS_KEYS.some((k) => payload[k] !== undefined && payload[k] !== null)) fail('payload: a sensors frame carries at least one reading');
   if (direction === 'gw->node') {
     if (replay) fail('replay: only the node replays');
     if (!(GW_TO_NODE_TOPICS as readonly string[]).includes(topic)) fail('topic: not allowed gateway -> node');

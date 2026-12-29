@@ -32,6 +32,7 @@
     "live:node": "bash scripts/live-node.sh",
     "live:node-audio": "bash scripts/live-node-audio.sh",
     "live:node-presence": "bash scripts/live-node-presence.sh",
+    "live:node-sensors": "bash scripts/live-node-sensors.sh",
     "live:node-speaker": "bash scripts/live-node-speaker.sh"
   },
   "dependencies": {

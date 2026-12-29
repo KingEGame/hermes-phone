@@ -1,0 +1,35 @@
+{
+  "type": "event",
+  "topic": "fact.sensor.node",
+  "id": "n-3f9c1c2e-L000042",
+  "ts": 1795300405000,
+  "live": true,
+  "payload": {
+    "motion": {
+      "state": "still"
+    },
+    "light": {
+      "bucket": "normal",
+      "lux": 180
+    },
+    "notif": {
+      "total": 7,
+      "apps": [
+        {
+          "app": "Telegram",
+          "n": 4
+        },
+        {
+          "app": "Gmail",
+          "n": 3
+        }
+      ]
+    },
+    "usage": {
+      "window_min": 60,
+      "screen_on_min": 12,
+      "switches": 31,
+      "longest_focus_min": 9
+    }
+  }
+}

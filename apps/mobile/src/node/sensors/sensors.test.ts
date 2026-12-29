@@ -286,10 +286,22 @@ describe('notifications: a count and an app label, never content', () => {
 
   it('app labels are one clean short line that the wire accepts', () => {
     assert.equal(cleanAppLabel('  Tele\u0000gram\n\tApp  '), 'Tele gram App');
-    assert.equal(cleanAppLabel('x'.repeat(40)).length, 24);
-    assert.ok(cleanAppLabel('x'.repeat(40)).endsWith('…'));
-    assert.equal(cleanAppLabel('😀'.repeat(30)).length <= 24, true, 'counted in UTF-16 units, as the wire does');
+    assert.equal(cleanAppLabel('x'.repeat(40)), 'x'.repeat(24), 'cut at 24, no ellipsis (it is not a name character)');
+    assert.equal(cleanAppLabel('😀'.repeat(30)), '', 'an emoji is not a name character');
+    assert.equal(cleanAppLabel('я'.repeat(30)), 'я'.repeat(24));
     assert.equal(cleanAppLabel(7), '');
+  });
+
+  it('every label it makes passes the gateway rule (letters, digits . - _ and spaces; 1..24; no newline)', () => {
+    const raws = ['Gmail (work)', 'AT&T: Messages', 'a/b\\c', '<b>x</b>', 'Gmail\n', '\tx', 'Hi\nbob: секрет 1234', 'Ёж', 'Mail-2', 'com.x', 'x'.repeat(100), 'Очень длинное название приложения!', '😀 Fun 😀', 'a\u2028b', ' . ', '…'];
+    for (const raw of raws) {
+      const label = cleanAppLabel(raw);
+      if (label === '') continue; // nothing usable: the tally leaves it out
+      const payload = buildSensorsPayload({ ...EMPTY_PARTS, notif: { total: 1, apps: [{ app: raw, n: 1 }] } })!;
+      assert.equal(payload.notif!.apps[0]!.app, label, raw);
+      assert.match(label, /^[\p{L}\p{N}_.\- ]{1,24}$/u, raw);
+      validateFrame(sensorsLiveFrame('n-1', T0, payload), 'node->gw');
+    }
   });
 });
 
@@ -326,6 +338,21 @@ describe('the frame: only what is allowed, small, and not too often', () => {
     validateFrame(sensorsLiveFrame('n-1', T0, p), 'node->gw');
   });
 
+  it('the total is never below the sum of the apps (the gateway refuses such a frame): the smallest apps are dropped', () => {
+    const p = buildSensorsPayload({ ...EMPTY_PARTS, notif: { total: 7, apps: [{ app: 'Telegram', n: 4 }, { app: 'Gmail', n: 3 }, { app: 'Mail', n: 2 }] } })!;
+    assert.deepEqual(p.notif, { total: 7, apps: [{ app: 'Telegram', n: 4 }, { app: 'Gmail', n: 3 }] });
+    validateFrame(sensorsLiveFrame('n-1', T0, p), 'node->gw');
+    const q = buildSensorsPayload({ ...EMPTY_PARTS, notif: { total: 3, apps: [{ app: 'Telegram', n: 4 }] } })!;
+    assert.deepEqual(q.notif, { total: 3, apps: [] });
+    validateFrame(sensorsLiveFrame('n-1', T0, q), 'node->gw');
+    for (let i = 0; i < 60; i++) { // whatever the tally holds, its summary is a frame the gateway takes
+      const t = new NotifTally();
+      for (let k = 0; k < i * 7; k++) t.apply({ type: 'posted', key: `k${k}`, app: `App ${k % (i + 1)}` });
+      const payload = buildSensorsPayload({ ...EMPTY_PARTS, notif: t.summary() });
+      if (payload) validateFrame(sensorsLiveFrame('n-1', T0, payload), 'node->gw');
+    }
+  });
+
   it('a changed reading goes out after the minimum gap, an unchanged one at the heartbeat', () => {
     const th = new SensorsThrottle();
     const a: SensorsPayload = { motion: { state: 'still' } };
@@ -355,8 +382,13 @@ describe('the wire: closed lists at every level', () => {
 
   it('a full payload passes, and so does a partial one', () => {
     validateFrame(frame({ motion: { state: 'held' }, light: { bucket: 'dark', lux: 3 }, notif: { total: 2, apps: [{ app: 'A', n: 2 }] }, usage: { window_min: 60, screen_on_min: 5, switches: 3, longest_focus_min: 2 } }), 'node->gw');
-    validateFrame(frame({}), 'node->gw');
     validateFrame(frame({ light: { bucket: 'dim', lux: 0 } }), 'node->gw');
+  });
+
+  it('refuses an empty snapshot: it is not a reading (the gateway refuses it too)', () => {
+    for (const p of [{}, { motion: null }, { motion: null, light: null, notif: null, usage: null }]) {
+      assert.match(bad(frame(p)) ?? 'PASSED', /at least one reading/, JSON.stringify(p));
+    }
   });
 
   it('refuses a key that could carry content, at every level', () => {
@@ -367,7 +399,8 @@ describe('the wire: closed lists at every level', () => {
       { notif: { total: 1, apps: [{ app: 'A', n: 1, package: 'a.b' }] } },
       { usage: { window_min: 60, screen_on_min: 1, switches: 1, longest_focus_min: 1, top_app: 'X' } },
     ]) {
-      assert.match(bad(frame(p)) ?? 'PASSED', /not a sensors field/, JSON.stringify(p));
+      // a reading alongside, so that the key (not the lack of a reading) is what is refused
+      assert.match(bad(frame({ motion: { state: 'held' }, ...p })) ?? 'PASSED', /not a sensors field/, JSON.stringify(p));
     }
   });
 
@@ -384,12 +417,15 @@ describe('the wire: closed lists at every level', () => {
     }
   });
 
-  it('is a live frame: no seq, at most 512 bytes, the topic is live-capable', () => {
+  it('is a live frame: no seq, at most 768 bytes for this topic (Mate: 512 for the others), the topic is live-capable', () => {
     assert.equal(SENSORS_TOPIC, 'fact.sensor.node');
     assert.equal((frame({}) as { live?: boolean }).live, true);
     assert.match(bad(frame({}, { seq: 3 })) ?? 'PASSED', /live frame has none/);
-    const big = { notif: { total: 1, apps: Array.from({ length: 5 }, () => ({ app: 'Я'.repeat(24), n: 9999 })) }, usage: { window_min: 180, screen_on_min: 180, switches: 9999, longest_focus_min: 180 }, light: { bucket: 'bright', lux: 200000 }, motion: { state: 'moving' } };
-    assert.match(bad(frame(big)) ?? 'PASSED', /at most 512 bytes/);
+    const wide = { notif: { total: 9999, apps: Array.from({ length: 5 }, () => ({ app: 'Я'.repeat(24), n: 1999 })) }, usage: { window_min: 180, screen_on_min: 180, switches: 9999, longest_focus_min: 180 }, light: { bucket: 'bright', lux: 200000 }, motion: { state: 'moving' } };
+    const size = utf8Size(JSON.stringify(wide));
+    assert.ok(size > LIVE_PAYLOAD_MAX && size <= 768, String(size));
+    assert.equal(bad(frame(wide)), null, 'over 512 B but within the sensors cap');
+    assert.match(bad(frame({ ...wide, pad: 'x'.repeat(300) })) ?? 'PASSED', /at most 768 bytes/);
   });
 
   it('picked_up is the event and nothing else', () => {

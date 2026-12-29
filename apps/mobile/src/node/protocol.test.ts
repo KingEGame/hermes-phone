@@ -8,6 +8,7 @@ import {
   FrameError,
   KNOWN_TYPES,
   LIVE_PAYLOAD_MAX,
+  livePayloadMax,
   MIC_CAPABILITY,
   PHASE1_CAPABILITIES,
   eventFrame,
@@ -37,6 +38,9 @@ const DIRECTION: Record<string, Direction> = {
   'fact.node.event': 'node->gw',
   'fact.owner.answer': 'node->gw',
   'fact.presence.node': 'node->gw',
+  'fact.sensor.node': 'node->gw',
+  'fact.node.event.picked_up': 'node->gw',
+  'gw.hello.features.sensors': 'gw->node',
   'audio.start': 'node->gw',
   'audio.chunk': 'node->gw',
   'audio.end': 'node->gw',
@@ -65,12 +69,24 @@ const LATER_CARDS = [
   'fact.node.tts',
   'node_audio',
   'node_presence',
+  'node_sensors',
   'tts.begin',
   'tts.chunk',
   'tts.end',
   'tts.state',
   'tts.stop',
 ];
+
+/** Frames the Mate gateway accepts although they are not a plain fixture: `FRAME_FIXTURES` of Mate's tests/test_node_protocol.py. */
+const FRAME_FIXTURES: Record<string, Direction> = { 'fact.sensor.node.max': 'node->gw' };
+/** `fact.sensor.node.bad_*`: frames the gateway must refuse (FIX-50), with a piece of the reason the validator gives. */
+const BAD_SENSOR_FIXTURES: Record<string, string> = {
+  'fact.sensor.node.bad_app_long': 'too long',
+  'fact.sensor.node.bad_app_newline': 'not a name',
+  'fact.sensor.node.bad_app_trailing_newline': 'not a name',
+  'fact.sensor.node.bad_empty': 'at least one reading',
+  'fact.sensor.node.bad_total': 'below the sum',
+};
 
 const names = readdirSync(FIXTURE_DIR)
   .filter((n) => n.endsWith('.json'))
@@ -87,13 +103,33 @@ function bad(frame: unknown, dir?: Direction): FrameError {
 }
 
 describe('fixtures', () => {
-  it('there are the 36 conformance fixtures (18 of protocol 1.0, 18 added by 1.1)', () => {
-    assert.equal(names.length, 36);
+  it('there are the 46 conformance fixtures (18 of protocol 1.0, 18 added by 1.1, 4 by MATE-A4-GW, 6 by its FIX-50: one maximal frame, five refused)', () => {
+    assert.equal(names.length, 46);
   });
 
   it('every fixture file is covered by a direction, the bus-payload check or a later card', () => {
-    for (const n of names) assert.ok(n in DIRECTION || n === 'cmd.node.notify' || LATER_CARDS.includes(n), `no direction for ${n}`);
+    for (const n of names) assert.ok(n in DIRECTION || n in FRAME_FIXTURES || n in BAD_SENSOR_FIXTURES || n === 'cmd.node.notify' || LATER_CARDS.includes(n), `no direction for ${n}`);
   });
+
+  it('the bad_* sensors fixtures on disk are exactly the ones asserted below', () => {
+    assert.deepEqual(names.filter((n) => n.startsWith('fact.sensor.node.bad_')).sort(), Object.keys(BAD_SENSOR_FIXTURES).sort());
+  });
+
+  for (const n of Object.keys(FRAME_FIXTURES)) {
+    it(`${n}.json validates ${FRAME_FIXTURES[n]} (the largest frame the schema allows: 529 B, over the 512 B of the other live topics)`, () => {
+      const f = fixture(n);
+      assert.equal(validateFrame(f, FRAME_FIXTURES[n]), f);
+      assert.equal(utf8Size(JSON.stringify((f as { payload: unknown }).payload)), 529);
+    });
+  }
+
+  for (const [n, why] of Object.entries(BAD_SENSOR_FIXTURES)) {
+    it(`${n}.json is refused node->gw (${why})`, () => {
+      const e = bad(fixture(n), 'node->gw');
+      assert.equal(e.code, 'VALIDATION_ERROR');
+      assert.ok(e.message.includes(why), e.message);
+    });
+  }
 
   it('the fixtures of the speaker card (MP-N16) and the node-presence state file are JSON objects and are not claimed by a validator yet', () => {
     for (const n of LATER_CARDS) {
@@ -130,7 +166,7 @@ describe('fixtures', () => {
 
   it('MANIFEST.sha256 matches the files and lists all of them', () => {
     assert.deepEqual(verifyDir(FIXTURE_DIR), []);
-    assert.equal(parseManifest(readFileSync(join(FIXTURE_DIR, 'MANIFEST.sha256'), 'utf8')).size, 36);
+    assert.equal(parseManifest(readFileSync(join(FIXTURE_DIR, 'MANIFEST.sha256'), 'utf8')).size, 46);
   });
 
   it('the manifest is equal to the Mate repo manifest when that repo is reachable', (t) => {
@@ -330,5 +366,58 @@ describe('builders', () => {
       { r: CLOSE.RESTARTING, u: CLOSE.UNAUTHORIZED, v: CLOSE.REVOKED, s: CLOSE.SUPERSEDED, d: CLOSE.NODE_DISABLED, p: CLOSE.PROTOCOL_UNSUPPORTED, t: CLOSE.HELLO_TIMEOUT, b: CLOSE.BINARY_FRAME, l: CLOSE.RATE_LIMITED },
       { r: 1012, u: 4001, v: 4003, s: 4009, d: 4010, p: 4400, t: 4408, b: 4415, l: 4429 },
     );
+  });
+});
+
+describe('fact.sensor.node: parity with the Mate gateway (FIX-50)', () => {
+  const sensors = (fn: (p: Record<string, any>) => void): unknown => {
+    const f = structuredClone(fixture('fact.sensor.node')) as { payload: Record<string, any> };
+    fn(f.payload);
+    return f;
+  };
+
+  it('the live cap is 768 B for sensors and stays 512 B for the other live topics', () => {
+    assert.equal(livePayloadMax('fact.sensor.node'), 768);
+    assert.equal(livePayloadMax('fact.presence.node'), LIVE_PAYLOAD_MAX);
+    assert.equal(livePayloadMax('fact.voice.level'), 512);
+    const over = structuredClone(fixture('fact.sensor.node')) as { payload: Record<string, any> };
+    over.payload.notif = { total: 9999, apps: [] };
+    over.payload.pad = 'x'.repeat(800);
+    assert.ok(bad(over, 'node->gw').message.includes('768'), 'the sensors cap is the one reported');
+    const wide = structuredClone(fixture('fact.presence.node')) as { payload: Record<string, any> };
+    for (let i = 0; i < 10; i++) wide.payload[`k${i}`] = 'x'.repeat(60);
+    assert.ok(bad(wide, 'node->gw').message.includes('512'));
+  });
+
+  it('an empty snapshot is not a reading', () => {
+    for (const fn of [(p: Record<string, any>) => { for (const k of Object.keys(p)) delete p[k]; }, (p: Record<string, any>) => { for (const k of Object.keys(p)) delete p[k]; p.motion = null; }, (p: Record<string, any>) => { for (const k of Object.keys(p)) p[k] = null; }]) {
+      assert.equal(bad(sensors(fn), 'node->gw').code, 'VALIDATION_ERROR');
+    }
+  });
+
+  it('an app label is a whole-string name: letters, digits, . - _ and spaces, 1..24 code points', () => {
+    const set = (app: string) => sensors((p) => { p.notif.apps[0].app = app; });
+    for (const label of ['Hi\nbob: секрет 1234', 'Gmail\n', 'a:b', '<b>x</b>', 'a/b', '\tx', '', 'a'.repeat(25), '\nGmail', 'Gmail\r\n']) {
+      assert.equal(bad(set(label), 'node->gw').code, 'VALIDATION_ERROR', JSON.stringify(label));
+    }
+    for (const label of ['Telegram', 'com.x', 'Mail-2', 'Gmail App', 'Ёж', 'я'.repeat(24), 'a'.repeat(24), '_', '𝒜'.repeat(24)]) {
+      validateFrame(set(label), 'node->gw');
+    }
+    assert.equal(bad(set('𝒜'.repeat(25)), 'node->gw').code, 'VALIDATION_ERROR', '25 code points');
+  });
+
+  it('the total is not below the sum of the apps', () => {
+    const set = (total: number) => sensors((p) => { p.notif = { total, apps: [{ app: 'Telegram', n: 4 }, { app: 'Gmail', n: 3 }] }; });
+    validateFrame(set(7), 'node->gw');
+    validateFrame(set(9999), 'node->gw');
+    assert.ok(bad(set(6), 'node->gw').message.includes('below the sum'));
+  });
+
+  it('an error does not echo a long key', () => {
+    const key = 'k'.repeat(300);
+    for (const fn of [(p: Record<string, any>) => { p[key] = {}; }, (p: Record<string, any>) => { p.notif[key] = 1; }, (p: Record<string, any>) => { p.usage[key] = 1; }]) {
+      const e = bad(sensors(fn), 'node->gw');
+      assert.ok(e.message.length <= 120 && !e.message.includes('k'.repeat(33)), e.message);
+    }
   });
 });

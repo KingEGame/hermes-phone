@@ -1,0 +1,10 @@
+{
+  "type": "event",
+  "topic": "fact.node.event",
+  "id": "n-3f9c1c2e-000135",
+  "ts": 1795300410000,
+  "seq": 135,
+  "payload": {
+    "kind": "picked_up"
+  }
+}

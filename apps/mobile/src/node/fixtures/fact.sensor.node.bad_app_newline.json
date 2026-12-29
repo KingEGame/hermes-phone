@@ -1,0 +1,18 @@
+{
+  "type": "event",
+  "topic": "fact.sensor.node",
+  "id": "n-3f9c1c2e-L000100",
+  "ts": 1795300405000,
+  "live": true,
+  "payload": {
+    "notif": {
+      "total": 1,
+      "apps": [
+        {
+          "app": "Hi\nbob: секрет 1234",
+          "n": 1
+        }
+      ]
+    }
+  }
+}

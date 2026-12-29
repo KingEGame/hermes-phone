@@ -1,0 +1,22 @@
+{
+  "type": "event",
+  "topic": "fact.sensor.node",
+  "id": "n-3f9c1c2e-L000103",
+  "ts": 1795300405000,
+  "live": true,
+  "payload": {
+    "notif": {
+      "total": 1,
+      "apps": [
+        {
+          "app": "Telegram",
+          "n": 4
+        },
+        {
+          "app": "Gmail",
+          "n": 3
+        }
+      ]
+    }
+  }
+}
