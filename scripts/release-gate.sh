@@ -57,9 +57,16 @@ STEPS=(
   # T16+: a release must embed the PC's real bridge root CA, never the placeholder.
   "tls:root-ca|! openssl x509 -in apps/mobile/bridge_root_ca.pem -noout -subject | grep -q PLACEHOLDER"
 )
-# Live client ↔ bridge E2E needs the Hermes checkout + its venv on this PC — never in CI.
+# Steps below need the Hermes checkout + its venv on this PC — never in CI.
 if [ "${GATE_CI:-0}" != "1" ] && [ -d "$HOME/.hermes/hermes-agent" ]; then
+  # Live client ↔ bridge E2E.
   STEPS+=("e2e:bridge|npm run e2e")
+  # Agent phone tools through the REAL adapter: loopback endpoint + secret, a fake phone on a WebSocket (temp HERMES_HOME).
+  STEPS+=("test:server-phone-tools-adapter|bash scripts/run-on-hermes.sh server/phone_bridge/phone_tools_adapter_test.py")
+  # VOICE-T1 adapter acceptance: multipart audio/wav + fake STT -> TEXT with the transcript reaches the gateway;
+  # STT down -> stub, message still delivered. Needs aiohttp + `gateway`, so it runs on Hermes' interpreter
+  # ($HERMES_PY or `hermes --print-runtime-command`, see scripts/run-on-hermes.sh). Copies state.db to a temp dir.
+  STEPS+=("test:server-voice-adapter|bash scripts/run-on-hermes.sh server/phone_bridge/voice_adapter_test.py")
 fi
 
 echo "${D}release gate · $(git rev-parse --short HEAD 2>/dev/null || echo '?') · log: $LOG${N}"
