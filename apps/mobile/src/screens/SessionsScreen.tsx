@@ -7,13 +7,14 @@ import { oneLine, relativeTime, sessionTitle, sourceLabel } from '../bridge/form
 import { contextLabel } from '../bridge/projectContext';
 import { describeError } from '../bridge/errors';
 import type { Session } from '../bridge/types';
+import { buildAutoGroups, groupKey, isAuto } from '../bridge/autoGroups';
 import type { ScreenProps } from '../navigation/types';
 import { tabBarOf } from '../navigation/crossTab';
 import { HubSwitcher } from '../components/HubSwitcher';
 import { nextExpiry, sessionBadge, SESSION_BADGE_LABEL } from '../chat/status';
 import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
-type Filter = 'all' | 'phone' | 'working';
+type Filter = 'all' | 'phone' | 'working' | 'auto';
 
 const connMap = (colors: Palette): Record<Connection, { label: string; color: string }> => ({
   online: { label: 'Live', color: colors.healthy },
@@ -33,6 +34,7 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
   // «New chat» can be refused (404 PROJECT_NOT_FOUND, PC unreachable): say why, like Home does.
   const [chatError, setChatError] = useState<string | null>(null);
   const [hubsOpen, setHubsOpen] = useState(false);
+  const [group, setGroup] = useState<string | null>(null);
   const conn = connMap(colors)[bridge.connection];
 
   useLayoutEffect(() => {
@@ -85,12 +87,18 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
     });
   }, [navigation, bridge.pairing.pcName, bridge.hubs.length, conn.label, conn.color]);
 
+  const groups = useMemo(() => buildAutoGroups(bridge.mirror.sessions), [bridge.mirror.sessions]);
+  const autoCount = useMemo(() => groups.reduce((n, g) => n + g.count, 0), [groups]);
   const items = useMemo(() => {
     const all = bridge.mirror.sessions;
-    if (filter === 'phone') return all.filter((s) => s.source === 'phone');
+    if (filter === 'auto') return group ? all.filter((s) => isAuto(s) && groupKey(s) === group) : [];
+    // Automatic chats (cron, kanban, subagents) live behind the «Auto» chip, not in the main list.
+    const own = all.filter((s) => !isAuto(s));
+    if (filter === 'phone') return own.filter((s) => s.source === 'phone');
     if (filter === 'working') return all.filter((s) => s.status === 'working');
-    return all;
-  }, [bridge.mirror.sessions, filter]);
+    return own;
+  }, [bridge.mirror.sessions, filter, group]);
+  const showCards = filter === 'auto' && !group;
   const workingCount = useMemo(
     () => bridge.mirror.sessions.filter((s) => s.status === 'working').length,
     [bridge.mirror.sessions],
@@ -145,20 +153,54 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
             <Text style={styles.chipText}>Projects</Text>
           </View>
         </Pressable>
-        {(['all', 'phone', 'working'] as Filter[]).map((f) => (
+        {(['all', 'phone', 'working', 'auto'] as Filter[]).map((f) => (
           <Pressable
             key={f}
-            onPress={() => setFilter(f)}
+            onPress={() => {
+              setFilter(f);
+              setGroup(null);
+            }}
             style={[styles.chip, filter === f && styles.chipOn]}
             testID={`filter-${f}`}
           >
             <Text style={[styles.chipText, filter === f && styles.chipTextOn]}>
-              {f === 'all' ? 'All' : f === 'phone' ? 'From phone' : `Working${workingCount ? ` · ${workingCount}` : ''}`}
+              {f === 'all' ? 'All' : f === 'phone' ? 'From phone' : f === 'auto' ? `Auto${autoCount ? ` · ${autoCount}` : ''}` : `Working${workingCount ? ` · ${workingCount}` : ''}`}
             </Text>
           </Pressable>
         ))}
       </View>
 
+      {filter === 'auto' && group ? (
+        <Pressable onPress={() => setGroup(null)} style={styles.back} testID="auto-back">
+          <Text style={styles.chipTextOn}>‹ Auto groups</Text>
+        </Pressable>
+      ) : null}
+      {showCards ? (
+        <FlatList
+          data={groups}
+          keyExtractor={(g) => g.key}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+          onEndReached={() => {
+            if (bridge.hasMoreSessions) void bridge.loadOlderSessions();
+          }}
+          contentContainerStyle={{ padding: spacing.md, gap: spacing.sm, paddingBottom: 96 }}
+          ListEmptyComponent={
+            <View style={styles.empty}>
+              <Text style={styles.emptyText}>No automatic chats.</Text>
+            </View>
+          }
+          renderItem={({ item: g }) => (
+            <Pressable onPress={() => setGroup(g.key)} style={styles.card} testID="auto-card">
+              <Text style={styles.rowTitle} numberOfLines={2}>{g.label}</Text>
+              <View style={styles.rowBottom}>
+                <View style={styles.badge}><Text style={styles.badgeText}>{sourceLabel(g.source)}</Text></View>
+                <Text style={styles.preview}>{g.count} chats{g.working ? ` · ${g.working} working` : ''}</Text>
+                <Text style={styles.rowTime}>{relativeTime(g.latest)}</Text>
+              </View>
+            </Pressable>
+          )}
+        />
+      ) : (
       <FlatList
         data={items}
         keyExtractor={(s) => s.id}
@@ -171,7 +213,7 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         onEndReachedThreshold={0.5}
         onEndReached={() => {
-          if (filter === 'all' && bridge.hasMoreSessions) void bridge.loadOlderSessions();
+          if ((filter === 'all' || filter === 'auto') && bridge.hasMoreSessions) void bridge.loadOlderSessions();
         }}
         ItemSeparatorComponent={() => <View style={styles.sep} />}
         ListEmptyComponent={
@@ -187,6 +229,7 @@ export function SessionsScreen({ navigation }: ScreenProps<'Sessions'>) {
         }
         contentContainerStyle={{ paddingBottom: 96 }}
       />
+      )}
 
       <Pressable
         style={[styles.fab, creating && { opacity: 0.6 }]}
@@ -327,6 +370,8 @@ const makeStyles = (colors: Palette) => StyleSheet.create({
   waitText: { color: colors.warnText },
   expired: { backgroundColor: colors.surfaceMuted },
   expiredText: { color: colors.muted },
+  back: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs },
+  card: { backgroundColor: colors.surface, borderRadius: radii.md ?? 12, borderWidth: 1, borderColor: colors.border, padding: spacing.md, gap: 8 },
   sep: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
   empty: { padding: spacing.xl, alignItems: 'center' },
   emptyText: { color: colors.muted, fontSize: type.body },
