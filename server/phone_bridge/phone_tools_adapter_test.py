@@ -97,8 +97,16 @@ def answer(status="done", ok=True, result=None, error=None, ack=True):
     return behave
 
 
+
+def _free_port() -> int:
+    """A port the kernel says is free now: fixed test ports clash with long-lived local tunnels."""
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
 async def main():
-    port = 18102
+    port = int(os.environ.get("PB_TEST_PORT") or _free_port())
     ad = PhoneBridgeAdapter(PlatformConfig(enabled=True, extra={
         "notify": False, "port": port, "host": "127.0.0.1", "db_path": str(TMP / "state.db"),
         "devices_path": str(TMP / "devices.json"), "projects_path": str(TMP / "projects.json")}))

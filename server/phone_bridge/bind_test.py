@@ -60,6 +60,14 @@ class Runner:  # the subset of GatewayRunner the bridge touches, backed by the r
         self.cleared.append((key, reason))
 
 
+
+def _free_port() -> int:
+    """A port the kernel says is free now: fixed test ports clash with long-lived local tunnels."""
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
 async def main():
     db = sqlite3.connect(TMP / "state.db")
     target = db.execute("""SELECT s.id, s.source FROM sessions s WHERE s.source IN ('desktop','cli','telegram','discord')
@@ -72,7 +80,7 @@ async def main():
     cfg.sessions_dir = TMP / "sessions"; cfg.sessions_dir.mkdir(exist_ok=True)
     store = SessionStore(cfg.sessions_dir, cfg)
     runner = Runner(store)
-    port = 18099
+    port = int(os.environ.get("PB_TEST_PORT") or _free_port())
     ad = PhoneBridgeAdapter(PlatformConfig(enabled=True, extra={"notify": False, 
         "port": port, "host": "127.0.0.1", "db_path": str(TMP / "state.db"), "devices_path": str(TMP / "devices.json"), "projects_path": str(TMP / "projects.json")}))
     ad.gateway_runner = runner
