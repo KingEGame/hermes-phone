@@ -1,5 +1,6 @@
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
+import { HermesBackground } from '../../modules/hermes-background';
 import { decideLock, parseLockSettings, type DeviceAuth, type LockSettings } from './lock-policy';
 
 const SETTINGS_KEY = 'cursor_mobile_lock_settings';
@@ -8,8 +9,18 @@ export async function loadLockSettings(): Promise<LockSettings> {
   return parseLockSettings(await SecureStore.getItemAsync(SETTINGS_KEY));
 }
 
+/**
+ * The background service builds reply cards while no React code is running, so the privacy switches
+ * are pushed into it (they are stored natively and survive a reboot). Called on every save and once
+ * at app start, so the service never works from defaults while the user chose otherwise.
+ */
+export function pushNotificationPrivacy(settings: LockSettings): void {
+  HermesBackground.setPrivacy(settings.notifyPreview, settings.lockOpen, settings.lockSend);
+}
+
 export async function saveLockSettings(settings: LockSettings): Promise<void> {
   await SecureStore.setItemAsync(SETTINGS_KEY, JSON.stringify(settings));
+  pushNotificationPrivacy(settings);
 }
 
 export async function readDeviceAuth(): Promise<DeviceAuth> {

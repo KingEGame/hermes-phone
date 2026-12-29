@@ -22,8 +22,19 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { activateKeepAwakeAsync, deactivateKeepAwake, useKeepAwake } from 'expo-keep-awake';
 import { useBridge } from '../bridge/BridgeProvider';
 import type { KickEvent, BriefEvent } from '../bridge/types';
-import { colors as lightColors } from '../theme';
 import { newClientMessageId } from '../bridge/client';
+import type { ScreenProps } from '../navigation/types';
+import { FaceView } from '../face/FaceView';
+import { liveFace } from '../face/liveFace';
+import { useNode } from '../node/NodeProvider';
+import { useMateLive } from '../node/useMateLive';
+import { SensorSwitchesCard } from '../node/sensors/SensorSwitchesCard';
+import { MateBrainCard } from '../mate/MateBrainCard';
+import { LOCAL_QUIET_MS, PAUSE_MS, activeUntil, quietLine, type MateKind, type SensorTone } from '../node/view';
+import { enableEntry, shouldAutoOpen } from '../node/onboarding';
+
+/** The wizard opens by itself once per app run (a first visit); backing out of it must not bring it back in a loop. */
+let wizardAutoOpened = false;
 
 // ── dark palette for the always-on Mate screen ────────────────────────────────
 const c = {
@@ -144,9 +155,130 @@ function EventCard({ icon, title, text, ts }: { icon: string; title: string; tex
   );
 }
 
-export function MateScreen() {
+/** The Mate control panel («пульт»): the face, what Mate is doing, a live indicator per sensor, and the switches. */
+const KIND_COLOR: Record<MateKind, string> = {
+  speaking: '#42a5f5',
+  seeing: '#42a5f5',
+  listening: '#4caf50',
+  quiet: '#9e9e9e',
+  idle: '#4caf50',
+  connecting: '#ffa726',
+  offline: '#ef5350',
+  off: '#757575',
+  paused: '#ffa726',
+  attention: '#ef5350',
+};
+const TONE_COLOR: Record<SensorTone, string> = {
+  on: '#4caf50',
+  idle: '#81c784',
+  off: '#616161',
+  warn: '#ffa726',
+  absent: '#424242',
+};
+
+function PanelButton({ label, hint, onPress, disabled, testID }: { label: string; hint?: string; onPress: () => void; disabled?: boolean; testID: string }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [styles.panelBtn, pressed && { opacity: 0.8 }, disabled && { opacity: 0.4 }]}
+      testID={testID}
+    >
+      <Text style={styles.panelBtnLabel}>{label}</Text>
+      {hint ? <Text style={styles.panelBtnHint}>{hint}</Text> : null}
+    </Pressable>
+  );
+}
+
+function MatePanel({ navigation }: { navigation: ScreenProps<'Mate'>['navigation'] }) {
+  const node = useNode();
+  const bridge = useBridge();
+  const live = useMateLive();
+  const face = useMemo(() => liveFace(), []);
+  const paused = activeUntil(node.pausedUntil, live.nowMs) !== null;
+  const localQuiet = activeUntil(node.quietUntil, live.nowMs) !== null;
+  const canSwitch = node.ready && !!bridge.activeHubKey;
+
+  return (
+    <View style={styles.panel} testID="mate-panel">
+      <View style={styles.panelFace}>
+        <FaceView source={face} size={132} caption={false} />
+      </View>
+      <Text style={[styles.panelLine, { color: KIND_COLOR[live.status.kind] }]} testID="mate-status-line">
+        {live.status.line}
+      </Text>
+
+      {!node.enabled ? (
+        <View style={styles.panelRow}>
+          <PanelButton
+            label="Включить Mate"
+            hint={enableEntry(node.onboarded) === 'wizard' ? 'сначала — настройка: разрешения и согласие' : 'лицо, голос, присутствие'}
+            onPress={() => (enableEntry(node.onboarded) === 'wizard' ? navigation.navigate('MateSetup') : void node.setEnabled(true))}
+            disabled={!canSwitch}
+            testID="mate-enable"
+          />
+        </View>
+      ) : null}
+
+      <View style={styles.sensors} testID="mate-sensors">
+        {live.sensors.map((s) => (
+          <View key={s.id} style={styles.sensorRow} testID={`mate-sensor-${s.id}`}>
+            <View style={[styles.sensorDot, { backgroundColor: TONE_COLOR[s.tone] }]} />
+            <Text style={styles.sensorLabel}>{s.label}</Text>
+            <Text style={[styles.sensorValue, s.tone === 'warn' && { color: c.warn }]} numberOfLines={1}>
+              {s.value}
+            </Text>
+          </View>
+        ))}
+      </View>
+
+      <SensorSwitchesCard />
+
+      <MateBrainCard />
+
+      <View style={styles.panelRow}>
+        <PanelButton
+          label={paused ? 'Возобновить' : 'Пауза на 1 ч'}
+          hint={paused ? live.status.line : 'отпускает микрофон, камеру, динамик и датчики'}
+          onPress={() => void (paused ? node.resume() : node.pause(PAUSE_MS))}
+          disabled={!node.enabled && !paused}
+          testID="mate-pause"
+        />
+      </View>
+      <View style={styles.panelRow}>
+        <PanelButton
+          label={localQuiet ? 'Снять тихий режим' : 'Тихо на 8 ч'}
+          hint={quietLine(live.pcQuietWindow, node.quietUntil, live.nowMs)}
+          onPress={() => void node.setLocalQuiet(!localQuiet, LOCAL_QUIET_MS)}
+          disabled={!node.enabled}
+          testID="mate-quiet"
+        />
+      </View>
+      <View style={styles.panelRow}>
+        <PanelButton label="Настольный режим" hint="лицо на весь экран" onPress={() => navigation.navigate('Desk')} testID="mate-desk" />
+        <PanelButton
+          label="Настроить Mate"
+          hint="разрешения, согласия, имя узла"
+          onPress={() => navigation.navigate('MateSetup')}
+          testID="mate-setup"
+        />
+      </View>
+    </View>
+  );
+}
+
+export function MateScreen({ navigation }: ScreenProps<'Mate'>) {
   const bridge = useBridge();
   const presence = bridge.mirror.presence;
+  const node = useNode();
+
+  // First visit with Mate off and never set up: straight to the wizard.
+  useEffect(() => {
+    if (shouldAutoOpen({ ready: node.ready, onboarded: node.onboarded, enabled: node.enabled, alreadyOpened: wizardAutoOpened })) {
+      wizardAutoOpened = true;
+      navigation.navigate('MateSetup');
+    }
+  }, [node.ready, node.onboarded, node.enabled, navigation]);
 
   // Keep awake while this screen is shown (always-on mode for charging Pixel)
   useKeepAwake();
@@ -189,6 +321,12 @@ export function MateScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.body}
       >
+        {/* Control panel: face, state, sensors, switches */}
+        <MatePanel navigation={navigation} />
+
+        {/* The PC side: Mate's presence mirror */}
+        <Text style={styles.sectionLabel}>На ПК</Text>
+
         {/* Big state indicator */}
         <View style={styles.indicatorArea}>
           <View style={[styles.indicatorRing, { borderColor: color }]}>
@@ -249,6 +387,19 @@ export function MateScreen() {
 }
 
 const styles = StyleSheet.create({
+  panel: { width: '100%', alignItems: 'center', gap: 12, marginBottom: 8 },
+  panelFace: { borderRadius: 16, overflow: 'hidden' },
+  panelLine: { fontSize: 24, fontWeight: '600' },
+  sensors: { width: '100%', backgroundColor: c.surface, borderRadius: 12, borderWidth: 1, borderColor: c.border, paddingHorizontal: 16, paddingVertical: 4 },
+  sensorRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 },
+  sensorDot: { width: 10, height: 10, borderRadius: 5 },
+  sensorLabel: { fontSize: 15, color: c.text, flex: 1 },
+  sensorValue: { fontSize: 14, color: c.muted, flexShrink: 1, textAlign: 'right' },
+  panelRow: { width: '100%', flexDirection: 'row', gap: 12 },
+  panelBtn: { flex: 1, minHeight: 56, backgroundColor: c.surfaceMuted, borderRadius: 12, borderWidth: 1, borderColor: c.border, paddingHorizontal: 14, paddingVertical: 10, justifyContent: 'center' },
+  panelBtnLabel: { fontSize: 15, fontWeight: '600', color: c.text },
+  panelBtnHint: { fontSize: 12, color: c.muted, marginTop: 2 },
+  sectionLabel: { alignSelf: 'flex-start', fontSize: 12, fontWeight: '600', color: c.muted, textTransform: 'uppercase', letterSpacing: 1, marginTop: 16, marginBottom: 4 },
   root: {
     flex: 1,
     backgroundColor: c.bg,

@@ -1,0 +1,33 @@
+import type { Palette } from './default';
+
+/** Nord — clean arctic theme */
+export const nordPalette: Palette = {
+  bg: '#2e3440',
+  surface: '#3b4252',
+  surfaceMuted: '#434c5e',
+  border: '#4c566a',
+  text: '#eceff4',
+  muted: '#4c566a',
+  accent: '#88c0d0',
+  accentSoft: '#3a4d5e',
+  accentText: '#2e3440',
+  danger: '#bf616a',
+  warn: '#ebcb8b',
+  healthy: '#a3be8c',
+  degraded: '#ebcb8b',
+  down: '#bf616a',
+  bubbleUser: '#3b4252',
+  identity: '#88c0d0',
+  onDark: '#2e3440',
+  surfaceRaised: '#434c5e',
+  borderStrong: '#5e81ac',
+  dangerSoft: '#4a2a2d',
+  dangerText: '#d08770',
+  warnSoft: '#4a442a',
+  warnText: '#ebcb8b',
+  successSoft: '#2e3e2e',
+  successText: '#a3be8c',
+  accentBorder: '#3a4d5e',
+  scrim: '#000000',
+  bubbleAssistant: '#3b4252',
+};

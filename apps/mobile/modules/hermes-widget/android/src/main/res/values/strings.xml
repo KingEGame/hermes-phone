@@ -1,0 +1,29 @@
+<resources>
+  <!-- Widget picker -->
+  <string name="hermes_widget_name">Hermes: сессии и быстрые действия</string>
+  <string name="hermes_widget_description">Сколько сессий работает на ПК, последняя активность и быстрые действия: новый чат и диктовка.</string>
+  <string name="hermes_widget_title">Hermes</string>
+
+  <!-- Status line. WidgetText.kt reads these; src/widget/status.test.ts pins them to the TS side. -->
+  <string name="hermes_widget_idle">Все сессии свободны</string>
+  <string name="hermes_widget_offline">Нет связи с ПК</string>
+  <string name="hermes_widget_syncing">Подключаемся к ПК…</string>
+  <string name="hermes_widget_no_activity">активности ещё не было</string>
+  <string name="hermes_widget_just_now">только что</string>
+  <string name="hermes_widget_minutes">%1$d мин назад</string>
+  <string name="hermes_widget_hours">%1$d ч назад</string>
+  <string name="hermes_widget_days">%1$d дн назад</string>
+  <string name="hermes_widget_activity">последняя активность · %1$s</string>
+
+  <!-- Quick actions: the same hermes-phone://quick/… links the launcher shortcuts fire. -->
+  <string name="hermes_widget_new_chat">Новый чат</string>
+  <string name="hermes_widget_dictate">Диктовка</string>
+  <string name="hermes_widget_refresh">Обновить</string>
+
+  <plurals name="hermes_widget_working">
+    <item quantity="one">%1$d сессия работает</item>
+    <item quantity="few">%1$d сессии работают</item>
+    <item quantity="many">%1$d сессий работают</item>
+    <item quantity="other">%1$d сессий работают</item>
+  </plurals>
+</resources>

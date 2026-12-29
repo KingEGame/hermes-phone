@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 4x2 cells on a stock launcher (70dp * n - 30dp). updatePeriodMillis keeps the relative
+     «N мин назад» honest when no socket is alive; Android floors it at 30 minutes. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/hermes_widget_description"
+    android:initialLayout="@layout/hermes_widget"
+    android:minHeight="110dp"
+    android:minWidth="250dp"
+    android:previewLayout="@layout/hermes_widget"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellHeight="2"
+    android:targetCellWidth="4"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

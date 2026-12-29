@@ -1,0 +1,60 @@
+{
+  "type": "event",
+  "topic": "fact.node.status",
+  "id": "n-3f9c1c2e-000133",
+  "ts": 1795300380000,
+  "seq": 133,
+  "payload": {
+    "battery": {
+      "pct": 78,
+      "charging": true,
+      "plugged": "ac",
+      "temp_c": 33.4,
+      "health": "good"
+    },
+    "charge": {
+      "limit_expected_pct": 80,
+      "max_pct_24h": 81,
+      "minutes_above_limit_24h": 0
+    },
+    "screen": {
+      "on": true,
+      "mode": "face",
+      "brightness": 0.12,
+      "dim_reason": "night"
+    },
+    "face": {
+      "expression": "calm",
+      "since_ms": 1795299900000,
+      "fps": 12.0
+    },
+    "net": {
+      "type": "wifi",
+      "rssi_dbm": -58,
+      "path": "lan"
+    },
+    "app": {
+      "version": "0.15.0",
+      "build": 215,
+      "protocol": 1,
+      "uptime_s": 86400,
+      "last_start_reason": "boot"
+    },
+    "device": {
+      "model": "Pixel 7",
+      "os": "Android 17",
+      "patch": "2026-11-05",
+      "thermal_status": "none"
+    },
+    "sensors_on": {
+      "mic": false,
+      "camera": false,
+      "sensors": false
+    },
+    "config_version": 8,
+    "outbox": {
+      "pending": 0,
+      "oldest_age_s": 0
+    }
+  }
+}

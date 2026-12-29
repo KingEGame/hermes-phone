@@ -4,4 +4,22 @@
   <string name="hermes_bg_waiting">Waiting for %1$s…</string>
   <string name="hermes_bg_channel_status">Connection status</string>
   <string name="hermes_bg_channel_replies">Hermes replies</string>
+  <!-- Actions on a reply notification -->
+  <string name="hermes_action_open">Открыть чат</string>
+  <string name="hermes_action_reply">Ответить</string>
+  <string name="hermes_action_reply_hint">Ответ…</string>
+  <string name="hermes_action_stop">Стоп</string>
+  <string name="hermes_not_sent_reply">Ответ не отправлен — ПК недоступен</string>
+  <string name="hermes_not_sent_stop">Не удалось остановить — ПК недоступен</string>
+  <string name="hermes_not_sent_locked">Разблокируйте телефон, чтобы отправить</string>
+  <!-- Body of a reply card when the text is hidden (previews off, or the app is locked and the phone is locked) -->
+  <string name="hermes_replied">Hermes replied</string>
+  <!-- Mate node microphone (MP-N15): the always-visible notice while the microphone is open -->
+  <string name="hermes_node_mic_channel">Микрофон Mate</string>
+  <string name="hermes_node_mic_title">Mate слушает</string>
+  <string name="hermes_node_mic_text">Микрофон включён. Выключается с ПК или в настройках.</string>
+  <!-- Mate node presence camera (MP-N17): the always-visible notice while the camera may open for a burst -->
+  <string name="hermes_node_camera_channel">Камера Mate</string>
+  <string name="hermes_node_camera_title">Mate: камера</string>
+  <string name="hermes_node_camera_text">Камера открывается на секунду раз в 10–30 с и ничего не сохраняет. Выключается с ПК или в настройках.</string>
 </resources>

@@ -4,7 +4,23 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <!-- Wi-Fi signal strength for the node status (no SSID, no location). -->
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
   <uses-permission android:name="android.permission.INTERNET" />
+  <!-- Agent phone tools (MATE-A3): `phone_timer` starts the system clock's timer; `phone_location` reads ONE coarse
+       (network) fix after the owner confirms on screen. No fine location, no background location. -->
+  <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+  <!-- MATE-A4: app labels for the notification count («Telegram: 3»). Without package visibility Android 11+ hides other
+       apps' labels from getApplicationInfo; this makes the apps that have a launcher icon visible (labels only, no
+       QUERY_ALL_PACKAGES). Anything else falls back to the last segment of its package name. -->
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.MAIN" />
+      <category android:name="android.intent.category.LAUNCHER" />
+    </intent>
+  </queries>
 
   <application>
     <service
@@ -19,5 +35,14 @@
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
       </intent-filter>
     </receiver>
+    <!-- «Стоп» / «Ответить» on a reply notification. Not exported: only this app's notifications
+         send to it, and the payload (session id + one message) never leaves the app. -->
+    <receiver
+      android:name="expo.modules.hermesbackground.NotificationActionReceiver"
+      android:exported="false" />
+    <!-- Option buttons on a Mate node card (an ask from the PC). Not exported, same reasoning. -->
+    <receiver
+      android:name="expo.modules.hermesbackground.NodeAnswerReceiver"
+      android:exported="false" />
   </application>
 </manifest>

@@ -17,6 +17,8 @@ export interface BridgeSocketOptions {
   onEvent: (ev: WsServerEvent) => void;
   /** T16: called when the server rotates the token (returns new token). */
   onTokenRotated?: (newToken: string) => void;
+  /** MATE-A3: tools this app can run for the agent, read at every (re)connect and sent in `client.hello`. */
+  getPhoneTools?: () => readonly string[];
   onState?: (state: SocketState) => void;
   WebSocketImpl?: typeof WebSocket;
   pingMs?: number;
@@ -24,11 +26,13 @@ export interface BridgeSocketOptions {
   backoffMaxMs?: number;
 }
 
-export function helloFrame(since: number, token?: string): Record<string, unknown> {
+export function helloFrame(since: number, token?: string, phoneTools?: readonly string[]): Record<string, unknown> {
   // since=0 would make the Gateway replay the OLDEST messages; history comes from REST instead.
   const frame: Record<string, unknown> = since > 0 ? { type: 'client.hello', sessions: [], since } : { type: 'client.hello', sessions: [] };
   // T16: token goes in the first frame, not in the URL
   if (token) frame.token = token;
+  // MATE-A3: the agent's phone tools this app can run. Absent = «do not send me phone.cmd».
+  if (phoneTools && phoneTools.length > 0) frame.phoneTools = [...phoneTools];
   return frame;
 }
 
@@ -65,6 +69,18 @@ export class BridgeSocket {
     this.open();
   }
 
+  /** Send one frame on the open socket (MATE-A3: `phone.ack` / `phone.result`). False when it is not open. */
+  send(frame: Record<string, unknown>): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== 1) return false;
+    try {
+      ws.send(JSON.stringify(frame));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private open(): void {
     this.clearTimers();
     this.detach();
@@ -83,7 +99,7 @@ export class BridgeSocket {
       this.attempt = 0;
       this.setState('open');
       // T16: send token in the hello frame
-      ws.send(JSON.stringify(helloFrame(this.opts.getSince(), this.opts.token)));
+      ws.send(JSON.stringify(helloFrame(this.opts.getSince(), this.opts.token, this.opts.getPhoneTools?.())));
       this.pingTimer = setInterval(() => {
         if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
       }, this.opts.pingMs ?? 25_000);
@@ -118,8 +134,9 @@ export class BridgeSocket {
     if (this.stopped) return;
     const min = this.opts.backoffMinMs ?? 1_000;
     const max = this.opts.backoffMaxMs ?? 20_000;
-    const delay = Math.min(max, min * 2 ** this.attempt);
-    this.attempt += 1;
+    // Jitter: several phones (app + background service) share this PC; desync their retries.
+    const delay = Math.min(max, min * 2 ** this.attempt) * (0.75 + Math.random() * 0.5);
+    this.attempt++;
     this.retryTimer = setTimeout(() => this.open(), delay);
   }
 

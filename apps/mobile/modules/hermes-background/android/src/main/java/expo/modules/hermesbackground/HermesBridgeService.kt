@@ -1,12 +1,15 @@
 package expo.modules.hermesbackground
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -18,22 +21,25 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
-import okhttp3.CertificatePinner
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
  * Keeps one WebSocket to the Hermes phone bridge while the app is closed and posts a notification when a
- * phone session finishes a turn ("Hermes replied"). Foreground service of type remoteMessaging: Android keeps
- * it alive and lets it use the network in Doze; the ongoing notification is the price (low importance, silent).
+ * phone session finishes a turn ("Hermes replied"). The body carries the reply's first line only when
+ * the user turned previews on in Settings and the app is not locked while the phone is locked
+ * (`BridgePrefs.privacy` + `NotificationText`). Foreground service of type remoteMessaging: Android
+ * keeps it alive and lets it use the network in Doze; the ongoing notification is the price (low
+ * importance, silent).
  */
 class HermesBridgeService : Service() {
   companion object {
@@ -52,6 +58,76 @@ class HermesBridgeService : Service() {
     fun stop(ctx: Context) {
       ctx.stopService(Intent(ctx, HermesBridgeService::class.java))
     }
+
+    /** Notification id for a session's reply card (stable: a newer reply replaces the older one). */
+    fun replyId(sessionId: String): Int = sessionId.hashCode()
+
+    /**
+     * The app is on screen: every reply card has been read in the chat itself, so they are
+     * dismissed here instead of piling up in the shade as unanswered duplicates.
+     */
+    fun dismissReplies(ctx: Context) {
+      try {
+        val nm = NotificationManagerCompat.from(ctx)
+        for (active in nm.activeNotifications) {
+          if (active.id == ONGOING_ID) continue
+          val channel = if (Build.VERSION.SDK_INT >= 26) active.notification.channelId else null
+          if (channel == null || channel == CH_REPLY) nm.cancel(active.id)
+        }
+      } catch (e: Exception) {
+        Log.w(TAG, "dismiss replies: ${e.message}")
+      }
+    }
+
+    /**
+     * A tap on «Стоп»/«Ответить» that never reached the PC: the card is gone (the user consumed its
+     * action), so the failure needs its own short note — otherwise the answer would vanish silently.
+     */
+    fun notifyUndelivered(ctx: Context, sessionId: String, text: String) {
+      val message = if (text.trim() == "/stop") ctx.getString(R.string.hermes_not_sent_stop)
+      else ctx.getString(R.string.hermes_not_sent_reply)
+      notifyNote(ctx, sessionId, message, NotificationCompat.CATEGORY_ERROR)
+    }
+
+    /**
+     * «Ответить» while the phone is locked and "unlock to send" is on: no biometric prompt can be
+     * shown from a broadcast receiver, so nothing is sent and the card says why. Privacy setting
+     * that cannot be satisfied by asking must not silently ignore itself.
+     */
+    fun notifyLocked(ctx: Context, sessionId: String) {
+      notifyNote(ctx, sessionId, ctx.getString(R.string.hermes_not_sent_locked), NotificationCompat.CATEGORY_MESSAGE)
+    }
+
+    /** Short fixed-text note (never a reply's words) that opens the same chat. */
+    private fun notifyNote(ctx: Context, sessionId: String, message: String, category: String) {
+      if (Build.VERSION.SDK_INT >= 33 &&
+        ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) !=
+        android.content.pm.PackageManager.PERMISSION_GRANTED) return
+      val pc = BridgePrefs.load(ctx)?.pcName ?: "Hermes"
+      val n = NotificationCompat.Builder(ctx, CH_REPLY)
+        .setSmallIcon(R.drawable.ic_hermes_notification)
+        .setContentTitle(pc)
+        .setContentText(message)
+        .setCategory(category)
+        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .setAutoCancel(true)
+        .setContentIntent(openChatIntent(ctx, sessionId))
+        .build()
+      try {
+        NotificationManagerCompat.from(ctx).notify(replyId(sessionId), n)
+      } catch (e: SecurityException) {
+        Log.w(TAG, "notify note: ${e.message}")
+      }
+    }
+
+    /** «Открыть чат» / tapping the card: the same deep link the app already understands. */
+    fun openChatIntent(ctx: Context, sessionId: String): PendingIntent {
+      val open = Intent(Intent.ACTION_VIEW, Uri.parse("hermes-phone://session/" + Uri.encode(sessionId)))
+        .setPackage(ctx.packageName)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      return PendingIntent.getActivity(ctx, replyId(sessionId), open,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
   }
 
   private val main = Handler(Looper.getMainLooper())
@@ -65,14 +141,29 @@ class HermesBridgeService : Service() {
   private val notified = HashMap<String, Long>()   // sessionId -> last message id already notified
   private var netCallback: ConnectivityManager.NetworkCallback? = null
 
+  // Home-screen widget (`modules/hermes-widget`): the same socket that feeds notifications also
+  // feeds the tile, so the count is live while the app is closed. Nothing is imported across the
+  // two modules — the picture leaves through WidgetContract.ACTION_STATE.
+  private val workingSessions = HashSet<String>()
+  private var widgetConnected = false
+  private var widgetKnown = false
+  private var widgetLastAt = 0L
+  private var widgetReceiver: BroadcastReceiver? = null
+
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onCreate() {
     super.onCreate()
     running = true
+    // Restored bookkeeping: after a restart the socket replays the latest session.updated, and a
+    // reply that was already announced must not buzz again.
+    notified.putAll(BridgePrefs.loadNotified(this))
     createChannels()
     goForeground(getString(R.string.hermes_bg_connecting))
     registerNetwork()
+    registerWidgetRefresh()
+    // Nothing is connected yet: the tile says so instead of showing the last picture forever.
+    pushWidget()
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -86,6 +177,11 @@ class HermesBridgeService : Service() {
     if (changed || ws == null) {
       urlIndex = 0
       failures = 0
+      // A different PC (or its token/addresses): notification bookkeeping of the old hub is meaningless.
+      if (changed) {
+        notified.clear()
+        BridgePrefs.saveNotified(this, notified)
+      }
       connect()
     }
     return START_STICKY
@@ -103,45 +199,31 @@ class HermesBridgeService : Service() {
         (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)
       } catch (_: Exception) {}
     }
+    widgetReceiver?.let {
+      try {
+        unregisterReceiver(it)
+      } catch (_: Exception) {}
+    }
+    widgetReceiver = null
+    // No socket any more: the tile must not keep claiming it is live.
+    widgetConnected = false
+    widgetKnown = false
+    pushWidget()
     super.onDestroy()
   }
 
   // connection -------------------------------------------------------------------------------------
-  private fun clientFor(cfg: BridgePrefs.Config): OkHttpClient {
-    val cb = OkHttpClient.Builder()
-      .connectTimeout(5, TimeUnit.SECONDS)
-      .readTimeout(0, TimeUnit.MILLISECONDS)   // long-lived socket; liveness via pings
-      .pingInterval(45, TimeUnit.SECONDS)
-    // T16: TLS certificate pinning
-    val fp = cfg.certFingerprint.trim()
-    if (fp.isNotEmpty() && fp.length >= 44) {  // SHA-256 base64 is 44 chars
-      try {
-        val host = hostOf(cfg.urls.firstOrNull() ?: "")
-        if (host.isNotEmpty()) {
-          cb.certificatePinner(CertificatePinner.Builder()
-            .add(host, "sha256/$fp")
-            .build())
-        }
-      } catch (_: Exception) {}
-    }
-    return cb.build()
-  }
-
-  private fun hostOf(url: String): String {
-    // http://100.1.2.3:8097 -> 100.1.2.3
-    val cleaned = url.trimStart()
-    var start = cleaned.indexOf("://")
-    if (start < 0) start = 0 else start += 3
-    val end = cleaned.indexOf(':', start)
-    return if (end < 0) "" else cleaned.substring(start, end)
-  }
+  // T16+: trust is anchored on the bridge's root CA (res/raw/bridge_root_ca.pem), shared with the
+  // foreground socket via TrustedTls. The PC re-issues the leaf when its addresses change, so a
+  // pinned leaf fingerprint would break every time the PC roams to a new Wi-Fi/Tailscale IP.
+  private fun clientFor(): OkHttpClient = TrustedTls.client(this)
 
   private fun connect() {
     val cfg = config ?: return
     if (stopped) return
     ws?.cancel()
     val gen = ++generation
-    val http = httpClient ?: clientFor(cfg).also { httpClient = it }
+    val http = httpClient ?: clientFor().also { httpClient = it }
     val base = cfg.urls[urlIndex % cfg.urls.size].trimEnd('/')
     // T16: token sent in client.hello frame, not in URL
     val wsUrl = base.replaceFirst("http://", "ws://").replaceFirst("https://", "wss://") + "/v1/ws"
@@ -158,6 +240,10 @@ class HermesBridgeService : Service() {
           }
           webSocket.send(hello.toString())
           updateOngoing(getString(R.string.hermes_bg_connected, cfg.pcName))
+          // The tile is live again, but the count is unknown until the snapshot lands.
+          widgetConnected = true
+          widgetKnown = false
+          pushWidget()
         }
       }
 
@@ -189,6 +275,10 @@ class HermesBridgeService : Service() {
     if (stopped) return
     val cfg = config ?: return
     ws = null
+    // The socket is down: a count from it would be a guess, so the tile stops claiming one.
+    widgetConnected = false
+    widgetKnown = false
+    pushWidget()
     urlIndex++
     val roundDone = urlIndex % cfg.urls.size == 0
     if (roundDone) failures++
@@ -223,8 +313,100 @@ class HermesBridgeService : Service() {
   private fun handle(text: String) {
     val ev = try { JSONObject(text) } catch (_: Exception) { return }
     when (ev.optString("type")) {
+      "status.snapshot" -> handleStatusSnapshot(ev)
       "session.updated" -> handleSessionUpdated(ev)
       "presence.updated" -> handlePresenceUpdated(ev)
+    }
+  }
+
+  /**
+   * The PC's own answer to "what is running right now": sent once per connection, before anything
+   * else, so the widget's count never has to be assembled from individual turns.
+   */
+  private fun handleStatusSnapshot(ev: JSONObject) {
+    val list = ev.optJSONArray("working") ?: JSONArray()
+    workingSessions.clear()
+    for (i in 0 until list.length()) {
+      val sid = list.optString(i)
+      if (sid.isNotEmpty()) workingSessions.add(sid)
+    }
+    widgetKnown = true
+    pushWidget()
+  }
+
+  private fun handleSessionUpdated(ev: JSONObject) {
+    // Widget bookkeeping first: a turn starting or ending is the widget's whole point, and a reply
+    // that must not buzz (PC-side session, previews off) still changes the count and the activity.
+    val sid = ev.optString("sessionId")
+    when (ev.optString("status")) {
+      "working" -> if (sid.isNotEmpty()) workingSessions.add(sid)
+      "idle" -> workingSessions.remove(sid)
+    }
+    widgetLastAt = System.currentTimeMillis()
+    pushWidget()
+    maybeNotifyReply(ev)
+  }
+
+  private fun maybeNotifyReply(ev: JSONObject) {
+    val msg = ev.optJSONObject("lastMessage") ?: return
+    if (msg.optString("role") != "assistant") return
+    val content = msg.optString("content").trim()
+    if (content.isEmpty()) return
+    // Phone sessions only (started or continued from the phone) — PC work must not buzz the phone.
+    val source = ev.optString("source", "")
+    if (source.isNotEmpty() && source != "phone") return
+    val sid = ev.optString("sessionId")
+    val mid = msg.optLong("id", 0)
+    if (notified[sid] == mid) return
+    notified[sid] = mid
+    BridgePrefs.saveNotified(this, notified)
+    if (appInForeground) return
+    val title = ev.optString("title").takeIf { it.isNotBlank() && it != "null" } ?: (config?.pcName ?: "Hermes")
+    notifyReply(sid, title, content)
+  }
+
+  // widget -----------------------------------------------------------------------------------------
+  /**
+   * «Обновить» on the tile: the widget's own broadcast reaches this dynamic receiver too, so a tap
+   * asks the PC for a fresh picture (a new `status.snapshot`) instead of redrawing an old one.
+   */
+  private fun registerWidgetRefresh() {
+    val receiver = object : BroadcastReceiver() {
+      override fun onReceive(ctx: Context?, intent: Intent?) {
+        if (intent?.action != WidgetContract.ACTION_REFRESH) return
+        main.post {
+          if (stopped) return@post
+          urlIndex = 0
+          failures = 0
+          connect()
+        }
+      }
+    }
+    try {
+      if (Build.VERSION.SDK_INT >= 33) {
+        registerReceiver(receiver, IntentFilter(WidgetContract.ACTION_REFRESH), Context.RECEIVER_NOT_EXPORTED)
+      } else {
+        registerReceiver(receiver, IntentFilter(WidgetContract.ACTION_REFRESH))
+      }
+      widgetReceiver = receiver
+    } catch (e: Exception) {
+      Log.w(TAG, "widget receiver: ${e.message}")
+    }
+  }
+
+  /** Ship the picture to the widget module; it stores it and redraws every launcher tile. */
+  private fun pushWidget() {
+    val intent = Intent(WidgetContract.ACTION_STATE)
+      .setPackage(packageName)
+      .putExtra(WidgetContract.EXTRA_WORKING, workingSessions.size)
+      .putExtra(WidgetContract.EXTRA_LAST_AT, widgetLastAt)
+      .putExtra(WidgetContract.EXTRA_CONNECTED, widgetConnected)
+      .putExtra(WidgetContract.EXTRA_KNOWN, widgetKnown)
+      .putExtra(WidgetContract.EXTRA_PC, config?.pcName ?: "")
+    try {
+      sendBroadcast(intent)
+    } catch (e: Exception) {
+      Log.w(TAG, "widget push: ${e.message}")
     }
   }
 
@@ -242,48 +424,72 @@ class HermesBridgeService : Service() {
     updateOngoing(note)
   }
 
-  private fun handleSessionUpdated(ev: JSONObject) {
-    val msg = ev.optJSONObject("lastMessage") ?: return
-    if (msg.optString("role") != "assistant") return
-    val content = msg.optString("content").trim()
-    if (content.isEmpty()) return
-    // Phone sessions only (started or continued from the phone) — PC work must not buzz the phone.
-    val source = ev.optString("source", "")
-    if (source.isNotEmpty() && source != "phone") return
-    val sid = ev.optString("sessionId")
-    val mid = msg.optLong("id", 0)
-    if (notified[sid] == mid) return
-    notified[sid] = mid
-    if (appInForeground) return
-    val title = ev.optString("title").takeIf { it.isNotBlank() && it != "null" } ?: (config?.pcName ?: "Hermes")
-    notifyReply(sid, title, content)
-  }
-
   private fun notifyReply(sessionId: String, title: String, content: String) {
     if (Build.VERSION.SDK_INT >= 33 &&
       ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) !=
       android.content.pm.PackageManager.PERMISSION_GRANTED) return
-    val open = Intent(Intent.ACTION_VIEW, Uri.parse("hermes-phone://session/" + Uri.encode(sessionId)))
-      .setPackage(packageName)
-      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-    val pi = PendingIntent.getActivity(this, sessionId.hashCode(), open,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    val plain = content.replace(Regex("[*_`#>]+"), "").trim()
-    val n = NotificationCompat.Builder(this, CH_REPLY)
+    val id = replyId(sessionId)
+    val open = openChatIntent(this, sessionId)
+    // What this card may show: the user's preview switch, minus the case "the app is locked and the
+    // phone is locked" — a reply readable over a shoulder on a locked screen is not worth it.
+    val privacy = BridgePrefs.privacy(this)
+    val locked = privacy.lockOn && isDeviceLocked()
+    val body = NotificationText.replyPreview(content, privacy.notifyPreview, locked)
+    val showText = body != NotificationText.PLACEHOLDER
+    // The session title can quote the message, so it travels only with a visible preview.
+    val shownTitle = if (showText) title else (config?.pcName ?: "Hermes")
+    val builder = NotificationCompat.Builder(this, CH_REPLY)
       .setSmallIcon(R.drawable.ic_hermes_notification)
-      .setContentTitle(title)
-      .setContentText(plain.take(200))
-      .setStyle(NotificationCompat.BigTextStyle().bigText(plain.take(1500)))
+      .setContentTitle(shownTitle)
+      .setContentText(body)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)
-      .setContentIntent(pi)
-      .build()
+      .setContentIntent(open)
+      // One card per session: a newer reply replaces the older one instead of stacking in the
+      // shade, but still alerts — it is a new message.
+      .setOnlyAlertOnce(false)
+      // Nothing of a locked app's notification is readable on the lock screen: the system falls back
+      // to the icon + app name there and shows the body only after the owner unlocks.
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+    if (showText) builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+    builder
+      // Open the chat · answer without leaving the shade · stop the turn from here.
+      .addAction(NotificationCompat.Action(R.drawable.ic_hermes_notification,
+        getString(R.string.hermes_action_open), open))
+      .addAction(replyAction(sessionId, id))
+      .addAction(NotificationCompat.Action(R.drawable.ic_hermes_stop,
+        getString(R.string.hermes_action_stop),
+        NotificationActionReceiver.pendingStop(this, sessionId, id)))
+    val n = builder.build()
     try {
-      NotificationManagerCompat.from(this).notify(sessionId.hashCode(), n)
+      NotificationManagerCompat.from(this).notify(id, n)
     } catch (e: SecurityException) {
       Log.w(TAG, "notify: ${e.message}")
     }
+  }
+
+  /** Is the device behind its lock screen right now (KeyguardManager, no permission needed)? */
+  private fun isDeviceLocked(): Boolean {
+    return try {
+      val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+      km?.isDeviceLocked == true
+    } catch (e: Exception) {
+      Log.w(TAG, "keyguard: ${e.message}")
+      false
+    }
+  }
+
+  /** Inline text reply (RemoteInput) — the answer is posted as the next message in that session. */
+  private fun replyAction(sessionId: String, notificationId: Int): NotificationCompat.Action {
+    val input = RemoteInput.Builder(NotificationActionReceiver.REPLY_KEY)
+      .setLabel(getString(R.string.hermes_action_reply_hint))
+      .build()
+    return NotificationCompat.Action.Builder(
+      R.drawable.ic_hermes_reply,
+      getString(R.string.hermes_action_reply),
+      NotificationActionReceiver.pendingReply(this, sessionId, notificationId),
+    ).addRemoteInput(input).setAllowGeneratedReplies(true).build()
   }
 
   // notifications ----------------------------------------------------------------------------------

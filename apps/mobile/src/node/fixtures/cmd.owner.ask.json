@@ -1,0 +1,19 @@
+{
+  "type": "event",
+  "topic": "cmd.owner.ask",
+  "id": "bus:9905",
+  "ts": 1795300340000,
+  "ref": {
+    "bus_id": 9905
+  },
+  "payload": {
+    "question_id": "mq-0123456789ab",
+    "text": "Сделаем сейчас?",
+    "options": [
+      "Сейчас",
+      "Вечером"
+    ],
+    "urgent": false,
+    "expires_ms": 1795301540000
+  }
+}

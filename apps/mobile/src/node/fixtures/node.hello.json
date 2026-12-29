@@ -1,0 +1,29 @@
+{
+  "type": "node.hello",
+  "protocol": {
+    "min": 1,
+    "max": 1
+  },
+  "token": "<device token, never logged>",
+  "node_id": "pixel7",
+  "install_id": "3f9c1c2e-6a52-4a87-9d0e-0a8e5b0f7a11",
+  "app_version": "0.15.0",
+  "build": 215,
+  "capabilities": [
+    "face",
+    "notify",
+    "status"
+  ],
+  "display": {
+    "w": 2400,
+    "h": 1080,
+    "density": 420,
+    "fps_max": 90
+  },
+  "config_version": 7,
+  "outbox": {
+    "pending": 3,
+    "last_seq": 131
+  },
+  "clock_ms": 1795300000123
+}

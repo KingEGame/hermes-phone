@@ -20,11 +20,12 @@ import {
 } from '../audio/recording';
 import { enqueueUpload, processQueue, sha256File } from '../bridge/outbox';
 import type { ScreenProps } from '../navigation/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, useThemedStyles, type Palette } from '../theme';
 
 type RecordingState = 'idle' | 'requesting' | 'recording' | 'saving' | 'done';
 
 export function RecordConversationScreen({ navigation }: ScreenProps<'Record'>) {
+  const styles = useThemedStyles(makeStyles);
   const bridge = useBridge();
   const [recordState, setRecordState] = useState<RecordingState>('idle');
   const [duration, setDuration] = useState(0);
@@ -231,7 +232,7 @@ export function RecordConversationScreen({ navigation }: ScreenProps<'Record'>) 
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   body: {
     flex: 1, alignItems: 'center', justifyContent: 'center',

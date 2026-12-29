@@ -30,6 +30,14 @@ export function describeError(err: unknown, pcName?: string | null): string {
         return 'This is an internal session and cannot be continued.';
       case 'SESSION_NOT_FOUND':
         return 'This session no longer exists on the PC.';
+      case 'PROJECT_NOT_FOUND':
+        return `That project is gone from ${pc} (deleted or renamed). The next chat starts without a project.`;
+      case 'KANBAN_BOARD_NOT_FOUND':
+        return `That board is gone from ${pc} (deleted or renamed). Pick another one; new boards are created on the PC.`;
+      case 'KANBAN_TASK_NOT_FOUND':
+        return 'That card no longer exists on the PC. Go back to the board for the current list.';
+      case 'KANBAN_BOARD_UNREADABLE':
+        return `${pc} could not read this board's database. Cards stay hidden until it is repaired on the PC.`;
       default:
         return err.message ? `${err.message} (${err.code})` : err.code;
     }

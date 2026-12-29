@@ -46,9 +46,23 @@ flowchart LR
   keeps one quiet WebSocket to the bridge and notifies when a chat from the phone gets its answer; tapping opens
   the chat. It reconnects on network changes, after reboot and app updates, and stops when the phone is
   unpaired or revoked. Toggle: Settings → Notifications. No Google/Firebase involved.
+- **Home-screen widget.** `modules/hermes-widget` (Kotlin `AppWidgetProvider`) shows the PC's own picture —
+  «3 сессии работают» + when it last did something — with «Новый чат» and «Диктовка» one tap away
+  (`hermes-phone://quick/…`, the same links the launcher shortcuts fire) and ↻ to ask for a fresh snapshot.
+  Fed by the background service's socket while the app is closed and by the app itself while it is open;
+  when the socket is gone it says «Нет связи с ПК» instead of showing a stale count. Add it from
+  Settings → Home screen (or long-press the app icon → Widgets).
 - **Project chats work in the project folder.** Besides the prompt section, a `pre_tool_call` hook sets the
   project folder as the session's working directory on the first tool call (terminal and file tools resolve
   against it; the agent can still `cd` elsewhere).
+- **Composer parity with the desktop chat.** Typing `/` lists the gateway's real command registry (the same
+  rows the desktop popover shows, with argument hints and subcommands); the model chip in the header switches
+  *this chat's* model from the same provider/model inventory the desktop picker uses; the mic dictates with the
+  phone's own speech recognizer, and partial text lands in the input like typed text.
+- **The transcript reads like the PC's.** Agent plumbing never shows up as your message: the gateway's
+  "message origin" wrapper is stripped, compaction handoffs are hidden, model-switch markers and interrupted-turn
+  notes render as a system line, photo/document annotations become attachments (thumbnails come from the PC's
+  Hermes cache), and assistant rows keep their reasoning block and tool calls (name, arguments, result).
 - Gateway slash commands work from the phone (`/new`, `/stop`, `/model`, …).
 
 ## Set up

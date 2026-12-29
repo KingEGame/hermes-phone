@@ -4,18 +4,24 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { FolderOpen } from 'lucide-react-native';
 import { useBridge } from '../bridge/BridgeProvider';
+import { useProjectContext } from '../bridge/useProjectContext';
 import { describeError } from '../bridge/errors';
 import { relativeTime } from '../bridge/format';
 import type { Project } from '../bridge/types';
 import type { ScreenProps } from '../navigation/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 /** Hermes projects (same list as the desktop sidebar / `hermes project ls`). */
 export function ProjectsScreen({ navigation }: ScreenProps<'Projects'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
   const [items, setItems] = useState<Project[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Browsing the project list means no single project is «open»: the next «New chat» is a plain one.
+  useProjectContext(null);
 
   const load = useCallback(async () => {
     try {
@@ -100,7 +106,7 @@ export function ProjectsScreen({ navigation }: ScreenProps<'Projects'>) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   banner: { backgroundColor: colors.warnSoft, padding: spacing.sm, paddingHorizontal: spacing.md },
   bannerText: { color: colors.warnText, fontSize: type.meta, lineHeight: 18 },

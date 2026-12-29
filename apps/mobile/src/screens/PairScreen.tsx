@@ -19,7 +19,7 @@ import { BridgeClient, normalizeBaseUrl } from '../bridge/client';
 import { describeError, parsePairPayload } from '../bridge/errors';
 import { DEFAULT_BRIDGE_PORT } from '../bridge/types';
 import type { ScreenProps } from '../navigation/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 
 function deviceName(): string {
   const c = Platform.constants as { Model?: string; Brand?: string };
@@ -30,6 +30,8 @@ function deviceName(): string {
 type Scan = 'idle' | 'scanning' | 'done' | 'nowifi';
 
 export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const bridge = useBridge();
   const [url, setUrl] = useState(route.params?.hubUrl ?? bridge.pairing.baseUrl);
   const [code, setCode] = useState(route.params?.code ?? '');
@@ -47,6 +49,8 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
     setFound([]);
     setError(null);
     const { phoneIp, found: all } = await scanLan({
+      // Already paired? Stop the scan the moment this PC answers — one wave, even on slow links.
+      preferHubId: bridge.pairing.hubId ?? undefined,
       onFound: (pc) => setFound((cur) => (cur.some((x) => x.hubId === pc.hubId) ? cur : [...cur, pc])),
     });
     setFound(all);
@@ -68,7 +72,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
         if (!st || st.status === 'pending') continue;
         if (st.status === 'approved') {
           await bridge.completePairing(pc.url, st);
-          navigation.reset({ index: 0, routes: [{ name: 'Sessions' }] });
+          navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
           return;
         }
         setError(st.status === 'denied' ? `${pc.name} declined this phone.` : 'The request expired — try again.');
@@ -93,7 +97,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
   const submit = async (u = url, c = code, pid = pairId) => {
     const baseUrl = normalizeBaseUrl(u);
     const digits = c.replace(/\D/g, '');
-    if (!baseUrl) return setError(`Enter the PC address, e.g. http://100.x.y.z:${DEFAULT_BRIDGE_PORT}`);
+    if (!baseUrl) return setError(`Enter the PC address, e.g. https://100.x.y.z:${DEFAULT_BRIDGE_PORT}`);
     if (digits.length !== 8) return setError('The code has 8 digits — it is shown on the PC pair page.');
     setBusy(true);
     setError(null);
@@ -108,7 +112,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
         appVersion: appVersion(),
       });
       await bridge.completePairing(baseUrl, res);
-      navigation.reset({ index: 0, routes: [{ name: 'Sessions' }] });
+      navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
     } catch (err) {
       setError(describeError(err, route.params?.name));
     } finally {
@@ -153,7 +157,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
             <View style={styles.askCard}>
               <Text style={styles.askTitle}>Allow this phone on {asking.pc.name}</Text>
               <Text style={styles.stepText}>
-                A request popped up on the PC (or open http://127.0.0.1:{DEFAULT_BRIDGE_PORT}/pair there). Check that it
+                A request popped up on the PC (or open https://127.0.0.1:{DEFAULT_BRIDGE_PORT}/pair there). Check that it
                 shows the same code and tap Allow:
               </Text>
               <Text style={styles.confirm} testID="pair-confirm">
@@ -203,7 +207,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
           <View style={styles.step}>
             <Text style={styles.stepNo}>1</Text>
             <Text style={styles.stepText}>
-              On the PC open <Text style={styles.mono}>http://127.0.0.1:{DEFAULT_BRIDGE_PORT}/pair</Text>
+              On the PC open <Text style={styles.mono}>https://127.0.0.1:{DEFAULT_BRIDGE_PORT}/pair</Text>
             </Text>
           </View>
           <View style={styles.step}>
@@ -216,7 +220,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
             style={styles.input}
             value={url}
             onChangeText={setUrl}
-            placeholder={`http://100.x.y.z:${DEFAULT_BRIDGE_PORT}`}
+            placeholder={`https://100.x.y.z:${DEFAULT_BRIDGE_PORT}`}
             placeholderTextColor={colors.muted}
             autoCapitalize="none"
             autoCorrect={false}
@@ -262,7 +266,7 @@ export function PairScreen({ navigation, route }: ScreenProps<'Pair'>) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   body: { padding: spacing.lg, gap: spacing.sm },
   title: { fontSize: type.title, fontWeight: weight.semibold, color: colors.text, marginTop: spacing.lg },

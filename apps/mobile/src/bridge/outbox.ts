@@ -8,6 +8,8 @@ import * as Crypto from 'expo-crypto';
 import * as FileSystem from 'expo-file-system';
 import { TusClient } from './tus';
 import type { BridgeClient } from './client';
+import { OUTBOX_CHUNK_BYTES, OUTBOX_DB_NAME, OUTBOX_RESUMABLE_STATES } from './outboxContract';
+import { uploadFrom } from './uploadLoop';
 
 export type OutboxState = 'queued' | 'uploading' | 'acked' | 'failed';
 
@@ -31,7 +33,7 @@ let db: Awaited<ReturnType<typeof openDatabaseAsync>> | null = null;
 
 async function getDb() {
   if (db) return db;
-  db = await openDatabaseAsync('outbox.db');
+  db = await openDatabaseAsync(OUTBOX_DB_NAME);
   await db.execAsync('PRAGMA journal_mode=WAL');
   await db.execAsync(`CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -106,8 +108,9 @@ export async function nextQueued(): Promise<OutboxRow | null> {
 
 export async function pendingUploads(): Promise<OutboxRow[]> {
   const d = await getDb();
+  const states = OUTBOX_RESUMABLE_STATES.map((s) => `'${s}'`).join(', ');
   return d.getAllAsync(
-    `SELECT * FROM outbox WHERE state IN ('queued', 'uploading', 'failed') ORDER BY created_at ASC`,
+    `SELECT * FROM outbox WHERE state IN (${states}) ORDER BY created_at ASC`,
   );
 }
 
@@ -147,16 +150,53 @@ export async function markFailed(id: number, error: string): Promise<void> {
   );
 }
 
-export async function pruneAcked(olderThanMs = 24 * 60 * 60 * 1000): Promise<void> {
+/** An acked recording stays on the phone this long after the ack, then its file and row go (decision #85). */
+export const ACKED_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Remove acked recordings older than `olderThanMs`: the file first, then the row. A file that cannot
+ * be deleted keeps its row, so the next run retries it. Returns the number of rows removed.
+ */
+export async function pruneAcked(olderThanMs = ACKED_RETENTION_MS): Promise<number> {
   const d = await getDb();
-  await d.runAsync(
-    `DELETE FROM outbox WHERE state = 'acked' AND acked_at IS NOT NULL AND acked_at < ?`,
+  const due = await d.getAllAsync<{ id: number; path: string }>(
+    `SELECT id, path FROM outbox WHERE state = 'acked' AND acked_at IS NOT NULL AND acked_at < ?`,
     Date.now() - olderThanMs,
   );
+  let removed = 0;
+  for (const row of due) {
+    try {
+      await FileSystem.deleteAsync(row.path, { idempotent: true });
+    } catch {
+      continue;
+    }
+    await d.runAsync(`DELETE FROM outbox WHERE id = ?`, row.id);
+    removed++;
+  }
+  return removed;
+}
+
+/** Bytes `[offset, offset+length)` of a file (expo-file-system reads base64 only, so: decode on the way). */
+async function readFileBytes(path: string, offset: number, length: number): Promise<Uint8Array> {
+  const b64 = await FileSystem.readAsStringAsync(path, {
+    encoding: FileSystem.EncodingType.Base64,
+    length,
+    position: offset,
+  });
+  const raw = atob(b64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
 }
 
 /** Process the upload queue: send all pending files via tus (one at a time). */
 export async function processQueue(client: BridgeClient): Promise<{ ok: number; fail: number }> {
+  // Expired acked files go first; a failure here must not block the uploads (retried next run).
+  try {
+    await pruneAcked();
+  } catch {
+    // ignored on purpose
+  }
   const pending = await pendingUploads();
   if (!pending.length) return { ok: 0, fail: 0 };
 
@@ -179,45 +219,22 @@ export async function processQueue(client: BridgeClient): Promise<{ ok: number; 
 
       if (resp.complete) {
         await markAcked(row.id);
-        await FileSystem.deleteAsync(row.path, { idempotent: true });
         ok++;
         continue;
       }
 
       await markUploading(row.id, resp.uploadId);
 
-      // Upload in chunks
-      let offset = resp.offset;
-      const CHUNK = 4 * 1024 * 1024;
-
-      while (offset < row.size) {
-        const end = Math.min(offset + CHUNK, row.size);
-        const chunkLen = end - offset;
-        const b64 = await FileSystem.readAsStringAsync(row.path, {
-          encoding: FileSystem.EncodingType.Base64,
-          length: chunkLen,
-          position: offset,
-        });
-        const raw = atob(b64);
-        const bytes = new Uint8Array(raw.length);
-        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-
-        const chunkHash = await sha256Bytes(bytes);
-
-        // HEAD to confirm offset before each PATCH (app may have been backgrounded)
-        if (offset > 0) {
-          const head = await tus.head(resp.uploadId);
-          offset = head.offset;
-          await updateOffset(row.id, offset);
-        }
-
-        await tus.patch(resp.uploadId, bytes, offset, chunkHash);
-        offset = end;
-        await updateOffset(row.id, offset);
-      }
+      // Upload in chunks; the server's offset decides where each one starts (see uploadLoop.ts).
+      await uploadFrom(resp.offset, row.size, {
+        head: async () => (await tus.head(resp.uploadId)).offset,
+        readChunk: (offset, length) => readFileBytes(row.path, offset, length),
+        sha256: sha256Bytes,
+        patch: (bytes, offset, chunkHash) => tus.patch(resp.uploadId, bytes, offset, chunkHash),
+        saveOffset: (offset) => updateOffset(row.id, offset),
+      });
 
       await markAcked(row.id);
-      await FileSystem.deleteAsync(row.path, { idempotent: true });
       ok++;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

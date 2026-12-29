@@ -1,0 +1,6 @@
+{
+  "type": "ask.close",
+  "question_id": "mq-0123456789ab",
+  "reason": "answered",
+  "choice": "Сейчас"
+}

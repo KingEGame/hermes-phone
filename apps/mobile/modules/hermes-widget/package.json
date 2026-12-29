@@ -1,0 +1,8 @@
+{
+  "name": "hermes-widget",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Android home-screen widget: how many sessions the PC is running, the last activity, and quick actions (new chat, dictation).",
+  "main": "index.ts",
+  "types": "index.ts"
+}

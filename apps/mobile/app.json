@@ -2,8 +2,8 @@
   "expo": {
     "name": "Hermes Phone",
     "slug": "hermes-phone",
-    "version": "0.4.0",
-    "orientation": "portrait",
+    "version": "0.9.4",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "scheme": "hermes-phone",
@@ -33,7 +33,7 @@
       "expo-secure-store"
     ],
     "extra": {
-      "hubUrl": "http://100.64.0.1:8097",
+      "hubUrl": "https://100.64.0.1:8097",
       "eas": {
         "projectId": "TODO-create-eas-project"
       }

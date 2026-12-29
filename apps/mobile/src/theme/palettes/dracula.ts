@@ -1,0 +1,33 @@
+import type { Palette } from './default';
+
+/** Dracula — popular dark theme */
+export const draculaPalette: Palette = {
+  bg: '#282a36',
+  surface: '#44475a',
+  surfaceMuted: '#3a3d4e',
+  border: '#6272a4',
+  text: '#f8f8f2',
+  muted: '#6272a4',
+  accent: '#50fa7b',
+  accentSoft: '#3a5e4a',
+  accentText: '#282a36',
+  danger: '#ff5555',
+  warn: '#f1fa8c',
+  healthy: '#50fa7b',
+  degraded: '#f1fa8c',
+  down: '#ff5555',
+  bubbleUser: '#44475a',
+  identity: '#bd93f9',
+  onDark: '#282a36',
+  surfaceRaised: '#44475a',
+  borderStrong: '#6272a4',
+  dangerSoft: '#5e2e2e',
+  dangerText: '#ff7979',
+  warnSoft: '#5e5a2e',
+  warnText: '#f1fa8c',
+  successSoft: '#2e5e3e',
+  successText: '#50fa7b',
+  accentBorder: '#3a5e4a',
+  scrim: '#000000',
+  bubbleAssistant: '#44475a',
+};

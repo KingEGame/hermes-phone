@@ -2,13 +2,14 @@ import React, { useRef } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { X } from 'lucide-react-native';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, useThemedStyles, type Palette } from '../theme';
 
 /**
  * Full-screen camera that reads one QR code (UI-SPEC Amendment D: the PC shows the
  * pairing QR at http://127.0.0.1:8787/pair, the phone scans it).
  */
 export function QrScanner(props: { visible: boolean; onScan: (data: string) => void; onClose: () => void }) {
+  const styles = useThemedStyles(makeStyles);
   const [permission, requestPermission] = useCameraPermissions();
   const handled = useRef(false);
 
@@ -58,7 +59,7 @@ export function QrScanner(props: { visible: boolean; onScan: (data: string) => v
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.scrim, alignItems: 'center', justifyContent: 'center' },
   center: { padding: spacing.lg, alignItems: 'center', gap: spacing.md },
   text: { color: colors.onDark, fontSize: type.body, textAlign: 'center' },

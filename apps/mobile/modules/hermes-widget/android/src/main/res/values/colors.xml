@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- The app's own light palette (src/theme.ts): a launcher tile must look like the app it opens. -->
+  <color name="hermes_widget_bg">#FFFFFFFF</color>
+  <color name="hermes_widget_border">#FFE2E5EA</color>
+  <color name="hermes_widget_text">#FF1A1C1E</color>
+  <color name="hermes_widget_muted">#FF5F6368</color>
+  <color name="hermes_widget_accent">#FF1E6B4A</color>
+  <color name="hermes_widget_accent_soft">#FFE6F2EC</color>
+</resources>

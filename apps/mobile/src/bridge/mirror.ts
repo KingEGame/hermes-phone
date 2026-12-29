@@ -3,6 +3,7 @@
  * Every mutation goes through these functions; React only holds the resulting object.
  */
 import type {
+  ApprovalRequest,
   Attachment,
   Message,
   PresenceData,
@@ -11,9 +12,15 @@ import type {
   WsLiveUpdate,
   WsPresenceUpdated,
   WsServerEvent,
+  WsVoiceReply,
 } from './types';
 
-export type OutboxState = 'sending' | 'sent' | 'failed';
+/**
+ * `queued` — the PC is away; the message waits in the durable queue ("Ждёт ПК").
+ * `sending` — in flight right now. `sent` — the PC accepted it, waiting for state.db to show the row.
+ * `failed` — rejected (or an upload that cannot be retried blind); the user decides retry/discard.
+ */
+export type OutboxState = 'queued' | 'sending' | 'sent' | 'failed';
 
 export interface OutboxItem {
   clientMessageId: string;
@@ -25,6 +32,8 @@ export interface OutboxItem {
   /** Files sent with the message (shown on the pending bubble; resent on retry). */
   attachments?: Attachment[];
   state: OutboxState;
+  /** Delivery attempts so far (persisted: an interrupted send comes back as `queued`). */
+  attempts: number;
   createdAt: number;
   /** Mirror cursor when queued — only later user messages can confirm it. */
   afterId: number;
@@ -43,6 +52,22 @@ export interface LiveItem {
   duringTurn: boolean;
 }
 
+/**
+ * A spoken reply the PC synthesized for this chat. Not persisted anywhere (state.db holds the
+ * text), so it lives only as long as the app's mirror — the audio file itself is in the PC's cache.
+ */
+export interface VoiceReply {
+  liveId: string;
+  chatId: string;
+  sessionId: string | null;
+  /** Cache path on the PC; the screen turns it into an authenticated media URL. */
+  path: string;
+  name: string;
+  mime: string;
+  caption: string;
+  at: number;
+}
+
 export interface MirrorState {
   /** Newest first. */
   sessions: Session[];
@@ -53,10 +78,16 @@ export interface MirrorState {
   cursor: number;
   outbox: OutboxItem[];
   live: LiveItem[];
+  /** Voice notes the PC spoke in a chat (newest kept, bounded). */
+  voice: VoiceReply[];
   /** A message arrived for a session we do not list yet → caller should refetch the list. */
   needsSessionRefresh: boolean;
   /** Latest Mate presence state from the PC mirror (presence.json). */
   presence: PresenceData | null;
+  /** The PC's dashboard theme id (``status.snapshot`` on connect, then ``theme.changed``). */
+  theme: string | null;
+  /** Cards the PC is waiting on (exec approval / slash confirm / clarify), oldest first. */
+  approvals: ApprovalRequest[];
 }
 
 export const emptyMirror: MirrorState = {
@@ -66,8 +97,11 @@ export const emptyMirror: MirrorState = {
   cursor: 0,
   outbox: [],
   live: [],
+  voice: [],
   needsSessionRefresh: false,
   presence: null,
+  theme: null,
+  approvals: [],
 };
 
 /** The stream consumer appends a typing cursor (" ▉") to previews. */
@@ -102,7 +136,11 @@ function applyLive(st: MirrorState, ev: WsLiveUpdate): MirrorState {
   return { ...st, live: [...st.live.filter((l) => l.liveId !== ev.liveId), item] };
 }
 
-function belongs(l: LiveItem, sessionId: string | null | undefined, chatId: string | null | undefined): boolean {
+function belongs(
+  l: { sessionId: string | null; chatId: string },
+  sessionId: string | null | undefined,
+  chatId: string | null | undefined,
+): boolean {
   return (sessionId != null && l.sessionId === sessionId) || (chatId != null && l.chatId === chatId);
 }
 
@@ -121,6 +159,24 @@ function consumeLive(st: MirrorState, m: Message): MirrorState {
 
 export function liveFor(st: MirrorState, chatId: string | null | undefined, sessionId: string | null | undefined): LiveItem[] {
   return st.live.filter((l) => belongs(l, sessionId, chatId)).sort((a, b) => a.at - b.at);
+}
+
+/** Keep the newest handful per chat: a spoken reply is a turn's companion, not an archive. */
+const MAX_VOICE_PER_CHAT = 20;
+
+function applyVoice(st: MirrorState, ev: WsVoiceReply): MirrorState {
+  const item: VoiceReply = {
+    liveId: ev.liveId, chatId: ev.chatId, sessionId: ev.sessionId, path: ev.path,
+    name: ev.name, mime: ev.mime, caption: ev.caption || '', at: Date.parse(ev.at) || Date.now(),
+  };
+  // A repeated frame for the same id replaces the old copy, never duplicates.
+  const others = st.voice.filter((v) => v.liveId !== ev.liveId);
+  const mine = [...others.filter((v) => v.chatId === ev.chatId), item].slice(-MAX_VOICE_PER_CHAT);
+  return { ...st, voice: [...others.filter((v) => v.chatId !== ev.chatId), ...mine] };
+}
+
+export function voiceFor(st: MirrorState, chatId: string | null | undefined, sessionId: string | null | undefined): VoiceReply[] {
+  return st.voice.filter((v) => belongs(v, sessionId, chatId)).sort((a, b) => a.at - b.at);
 }
 
 const MAX_MESSAGES_PER_SESSION = 1000;
@@ -223,6 +279,33 @@ function touchSession(st: MirrorState, m: Message): MirrorState {
   return { ...st, sessions: sortSessions([updated, ...rest]) };
 }
 
+/** Replace the whole pending list (REST `/v1/pending` after a reconnect). */
+export function setApprovals(st: MirrorState, items: ApprovalRequest[]): MirrorState {
+  const seen = new Set<string>();
+  const approvals = items
+    .filter((a) => (seen.has(a.id) ? false : (seen.add(a.id), true)))
+    .sort((a, b) => a.createdAt - b.createdAt);
+  return { ...st, approvals };
+}
+
+/** Upsert one card; a repeated event for the same id replaces the old copy, never duplicates. */
+export function applyApprovalRequest(st: MirrorState, req: ApprovalRequest): MirrorState {
+  const rest = st.approvals.filter((a) => a.id !== req.id);
+  return { ...st, approvals: [...rest, req].sort((a, b) => a.createdAt - b.createdAt) };
+}
+
+export function dropApproval(st: MirrorState, id: string): MirrorState {
+  return st.approvals.some((a) => a.id === id) ? { ...st, approvals: st.approvals.filter((a) => a.id !== id) } : st;
+}
+
+/** Cards that belong to a chat: phone chats by id, foreign sessions via their `r_<sid>` route. */
+export function approvalsFor(st: MirrorState, chatId: string | null, sessionId?: string): ApprovalRequest[] {
+  const keys = new Set<string>();
+  if (chatId) keys.add(chatId);
+  if (sessionId) keys.add(`r_${sessionId}`);
+  return st.approvals.filter((a) => keys.has(a.chatId));
+}
+
 export function applyEvent(st: MirrorState, ev: WsServerEvent): MirrorState {
   switch (ev.type) {
     case 'server.hello':
@@ -231,12 +314,31 @@ export function applyEvent(st: MirrorState, ev: WsServerEvent): MirrorState {
     case 'status.snapshot': {
       const working: Record<string, true> = {};
       for (const id of ev.working) working[id] = true;
-      return { ...st, working, sessions: st.sessions.map((s) => withStatus(s, working)) };
+      return {
+        ...st,
+        working,
+        sessions: st.sessions.map((s) => withStatus(s, working)),
+        // A bridge from before the theme feature sends no `theme` — keep whatever we had.
+        theme: ev.theme ?? st.theme,
+      };
     }
+    case 'theme.changed':
+      // The PC's dashboard theme moved. The palette choice belongs to ThemeContext; the mirror
+      // only remembers the id so a re-render (or a reconnect) has the latest one.
+      return ev.theme && ev.theme !== st.theme ? { ...st, theme: ev.theme } : st;
+    case 'approval.request':
+      return applyApprovalRequest(st, {
+        id: ev.id, kind: ev.kind, sessionKey: ev.sessionKey, chatId: ev.chatId, title: ev.title,
+        text: ev.text, command: ev.command, actions: ev.actions, createdAt: ev.createdAt, expiresAt: ev.expiresAt,
+      });
+    case 'approval.resolved':
+      return dropApproval(st, ev.id);
     case 'live.update':
       return applyLive(st, ev);
     case 'live.remove':
       return { ...st, live: st.live.filter((l) => l.liveId !== ev.liveId) };
+    case 'voice.reply':
+      return applyVoice(st, ev);
     case 'message.created': {
       const m = ev.message;
       if (m.id <= st.cursor && st.messages[m.sessionId]?.some((x) => x.id === m.id)) return st;
@@ -282,27 +384,73 @@ export function applyEvent(st: MirrorState, ev: WsServerEvent): MirrorState {
 
 // ── outbox (optimistic phone → PC messages) ──────────────────────────────────
 
+/** A queued message older than this is stale: the PC was away for a day and the user has moved on. */
+export const OUTBOX_TTL_MS = 24 * 60 * 60 * 1000;
+/** Hard cap on the queue (oldest go first). */
+export const OUTBOX_MAX = 50;
+
+/** Drop expired entries and cap the size — `protect` is the item being (re)queued right now. */
+export function pruneOutbox(
+  st: MirrorState,
+  now = Date.now(),
+  ttlMs = OUTBOX_TTL_MS,
+  max = OUTBOX_MAX,
+  protect?: string,
+): MirrorState {
+  let keep = st.outbox.filter((o) => o.clientMessageId === protect || now - o.createdAt <= ttlMs);
+  while (keep.length > max) {
+    const victim = [...keep]
+      .filter((o) => o.clientMessageId !== protect)
+      .sort((a, b) => a.createdAt - b.createdAt)[0];
+    if (!victim) break;
+    keep = keep.filter((o) => o.clientMessageId !== victim.clientMessageId);
+  }
+  return keep.length === st.outbox.length ? st : { ...st, outbox: keep };
+}
+
 export function enqueue(
   st: MirrorState,
-  item: Omit<OutboxItem, 'state' | 'createdAt' | 'afterId'>,
+  item: Omit<OutboxItem, 'state' | 'createdAt' | 'afterId' | 'attempts'> & { state?: OutboxState },
   now = Date.now(),
 ): MirrorState {
   const prev = st.outbox.find((o) => o.clientMessageId === item.clientMessageId);
-  const entry: OutboxItem = { ...item, state: 'sending', createdAt: prev?.createdAt ?? now, afterId: prev?.afterId ?? st.cursor };
+  const entry: OutboxItem = {
+    ...item,
+    state: item.state ?? 'sending',
+    createdAt: prev?.createdAt ?? now,
+    afterId: prev?.afterId ?? st.cursor,
+    attempts: prev?.attempts ?? 0,
+  };
   // A new message from the user retires earlier standalone replies (e.g. the /model listing) in that chat.
   const live = st.live.filter((l) => l.duringTurn || !belongs(l, item.sessionId, item.chatId));
-  return { ...st, live, outbox: [...st.outbox.filter((o) => o.clientMessageId !== item.clientMessageId), entry] };
+  const outbox = [...st.outbox.filter((o) => o.clientMessageId !== item.clientMessageId), entry];
+  return pruneOutbox({ ...st, live, outbox }, now, OUTBOX_TTL_MS, OUTBOX_MAX, entry.clientMessageId);
 }
 
 export function markOutbox(st: MirrorState, clientMessageId: string, state: OutboxState, error?: string): MirrorState {
   return {
     ...st,
-    outbox: st.outbox.map((o) => (o.clientMessageId === clientMessageId ? { ...o, state, error } : o)),
+    outbox: st.outbox.map((o) =>
+      o.clientMessageId === clientMessageId
+        ? {
+            ...o,
+            state,
+            error,
+            // Every hop into "sending" is one delivery attempt; persists across restarts.
+            attempts: state === 'sending' && o.state !== 'sending' ? o.attempts + 1 : o.attempts,
+          }
+        : o,
+    ),
   };
 }
 
 export function dropOutbox(st: MirrorState, clientMessageId: string): MirrorState {
   return { ...st, outbox: st.outbox.filter((o) => o.clientMessageId !== clientMessageId) };
+}
+
+/** Replace the whole queue (hydrating the durable store after a cold start). */
+export function setOutbox(st: MirrorState, items: OutboxItem[]): MirrorState {
+  return { ...st, outbox: items };
 }
 
 /** Accepted items disappear once state.db holds the same user text in that chat's session. */

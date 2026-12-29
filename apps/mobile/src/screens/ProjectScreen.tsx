@@ -2,17 +2,24 @@ import React, { useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
-import { Plus } from 'lucide-react-native';
+import { GitBranch, Plus } from 'lucide-react-native';
 import { useBridge } from '../bridge/BridgeProvider';
+import { useProjectContext } from '../bridge/useProjectContext';
 import { describeError } from '../bridge/errors';
 import { sessionTitle } from '../bridge/format';
 import type { Session } from '../bridge/types';
 import type { ScreenProps } from '../navigation/types';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { tabBarOf } from '../navigation/crossTab';
+import { radii, spacing, type, weight, usePalette, useThemedStyles, type Palette } from '../theme';
 import { SessionRow } from './SessionsScreen';
 
-/** One project: its sessions (from every client) + "New chat" that starts the agent in the project folder. */
+/**
+ * One project: its sessions (from every client) + "New chat" that starts the agent in the project
+ * folder. The header's «Изменения» opens the folder's uncommitted files (`GET /v1/git/status`).
+ */
 export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
+  const styles = useThemedStyles(makeStyles);
+  const colors = usePalette();
   const { slug } = route.params;
   const name = route.params.name ?? slug;
   const bridge = useBridge();
@@ -21,9 +28,26 @@ export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
 
+  // Published for Home/Sessions «New chat»: they inherit the project the user last opened.
+  useProjectContext(slug, name);
+
   useLayoutEffect(() => {
-    navigation.setOptions({ title: name });
-  }, [navigation, name]);
+    navigation.setOptions({
+      title: name,
+      headerRight: () => (
+        <Pressable
+          onPress={() => navigation.navigate('GitChanges', { slug, name })}
+          hitSlop={8}
+          style={styles.headerBtn}
+          accessibilityLabel="Show uncommitted changes"
+          testID="project-changes"
+        >
+          <GitBranch size={14} color={colors.accent} />
+          <Text style={styles.headerBtnText}>Изменения</Text>
+        </Pressable>
+      ),
+    });
+  }, [navigation, name, slug]);
 
   const load = useCallback(async () => {
     try {
@@ -53,7 +77,10 @@ export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
     setCreating(true);
     try {
       const chatId = await bridge.newChat(slug);
-      navigation.navigate('Chat', { chatId, title: 'New chat', project: name });
+      tabBarOf(navigation)?.navigate('Sessions', {
+        screen: 'Chat',
+        params: { chatId, title: 'New chat', project: name },
+      });
     } catch (err) {
       setError(describeError(err, bridge.pairing.pcName));
     } finally {
@@ -75,7 +102,12 @@ export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
           <SessionRow
             s={item}
             hideProject
-            onPress={() => navigation.navigate('Chat', { sessionId: item.id, title: sessionTitle(item), project: name })}
+            onPress={() =>
+              tabBarOf(navigation)?.navigate('Sessions', {
+                screen: 'Chat',
+                params: { sessionId: item.id, title: sessionTitle(item), project: name },
+              })
+            }
           />
         )}
         refreshControl={
@@ -115,10 +147,12 @@ export function ProjectScreen({ navigation, route }: ScreenProps<'Project'>) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   banner: { backgroundColor: colors.warnSoft, padding: spacing.sm, paddingHorizontal: spacing.md },
   bannerText: { color: colors.warnText, fontSize: type.meta, lineHeight: 18 },
+  headerBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: spacing.xs },
+  headerBtnText: { color: colors.accent, fontSize: type.meta, fontWeight: weight.semibold },
   sep: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
   empty: { padding: spacing.xl, alignItems: 'center' },
   emptyText: { color: colors.muted, fontSize: type.body, textAlign: 'center' },

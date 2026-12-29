@@ -46,19 +46,47 @@ export function pickBest(ranked: string[], reachable: Set<string>): string | nul
 /** All other hosts of a private /24 (the phone's own Wi-Fi), or [] for non-LAN addresses. */
 export function subnetHosts(phoneIp: string | null | undefined): string[] {
   const ip = ipv4((phoneIp ?? '').trim());
-  if (!ip || addressKind(`http://${phoneIp}`) !== 'lan') return [];
+  if (!ip || addressKind(`https://${phoneIp}`) !== 'lan') return [];
   const [a, b, c, d] = ip as [number, number, number, number];
   const out: string[] = [];
   for (let i = 1; i <= 254; i++) if (i !== d) out.push(`${a}.${b}.${c}.${i}`);
   return out;
 }
 
-/** Run `fn` over items with bounded concurrency; results in completion order. */
-export async function pool<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R | null>): Promise<R[]> {
+/**
+ * Reorder a full /24 so the hosts most likely to run the bridge are probed first:
+ * gateway (.1), then DHCP-pool tails (.100-.199), then low addresses (.2-.32), the rest.
+ * With bounded-concurrency scanning this means a real PC is usually found in the first wave,
+ * so the scan can stop early on slow links. Pure + stable; unit-tested.
+ */
+export function prioritizeHosts(hosts: string[]): string[] {
+  const weight = (h: string): number => {
+    const d = Number(h.split('.').pop());
+    if (!Number.isFinite(d)) return 3;
+    if (d === 1) return 0;
+    if (d >= 100 && d <= 199) return 1;
+    if (d >= 2 && d <= 32) return 2;
+    return 3;
+  };
+  return hosts
+    .map((h, i) => [weight(h), i] as const)
+    .sort((x, y) => x[0] - y[0] || x[1] - y[1])
+    .map(([ , i]) => hosts[i]!);
+}
+
+/** Run `fn` over items with bounded concurrency; results in completion order.
+ * `shouldStop` (optional) is checked before each item — once it returns true the remaining items are skipped. */
+export async function pool<T, R>(
+  items: T[],
+  limit: number,
+  fn: (t: T) => Promise<R | null>,
+  shouldStop?: () => boolean,
+): Promise<R[]> {
   const out: R[] = [];
   let i = 0;
   const worker = async () => {
     while (i < items.length) {
+      if (shouldStop?.()) return;
       const item = items[i++]!;
       const r = await fn(item).catch(() => null);
       if (r != null) out.push(r);

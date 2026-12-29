@@ -2,13 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { loadLockSettings, unlock } from '../security/app-lock';
 import { shouldRelock } from '../security/lock-policy';
-import { colors, radii, spacing, type, weight } from '../theme';
+import { radii, spacing, type, weight, useThemedStyles, type Palette } from '../theme';
 
 /**
  * Covers the app until the owner unlocks, when Account → Security → "Lock app on open" is on.
  * Locks at cold start and after 5 minutes in the background.
  */
 export function LockGate({ children }: { children: React.ReactNode }) {
+  const styles = useThemedStyles(makeStyles);
   const [locked, setLocked] = useState(false);
   const backgroundedAt = useRef<number | null>(null);
 
@@ -55,7 +56,7 @@ export function LockGate({ children }: { children: React.ReactNode }) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1 },
   cover: {
     position: 'absolute',

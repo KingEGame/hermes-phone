@@ -1,0 +1,13 @@
+{
+  "type": "event",
+  "topic": "fact.owner.answer",
+  "id": "n-3f9c1c2e-000132",
+  "ts": 1795300352000,
+  "seq": 132,
+  "payload": {
+    "question_id": "mq-0123456789ab",
+    "choice": "Сейчас",
+    "option_index": 0,
+    "answered_ms": 1795300351800
+  }
+}
