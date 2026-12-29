@@ -17,7 +17,7 @@ fi
 OUT="$CACHE/classes-test"
 SRC_TEST="$(find "$MOD/src/test" -name '*.kt' | tr '\n' ' ')"
 # shellcheck disable=SC2086
-kjvm_compile "$OUT" "$JUNIT:$HAM" "$SRC_MAIN_DIR/NodeAudioCore.kt" "$SRC_MAIN_DIR/NodeSpeakerCore.kt" "$SRC_MAIN_DIR/NodePresenceCore.kt" "$SRC_MAIN_DIR/NodeSensorsCore.kt" "$SRC_MAIN_DIR/NodeUsageCore.kt" "$SRC_MAIN_DIR/OutboxResumeCore.kt" $SRC_TEST
+kjvm_compile "$OUT" "$JUNIT:$HAM" "$SRC_MAIN_DIR/NodeAudioCore.kt" "$SRC_MAIN_DIR/NodeSpeakerCore.kt" "$SRC_MAIN_DIR/NodePresenceCore.kt" "$SRC_MAIN_DIR/NodeSensorsCore.kt" "$SRC_MAIN_DIR/NodeUsageCore.kt" "$SRC_MAIN_DIR/OutboxResumeCore.kt" "$SRC_MAIN_DIR/TokenVaultCore.kt" $SRC_TEST
 
 CLASSES="$(cd "$MOD/src/test/java" && find . -name '*Test.kt' | sed 's#^\./##; s#\.kt$##; s#/#.#g' | tr '\n' ' ')"
 # The tests find the shared fixtures by walking up from the working directory: run from the module's android dir.

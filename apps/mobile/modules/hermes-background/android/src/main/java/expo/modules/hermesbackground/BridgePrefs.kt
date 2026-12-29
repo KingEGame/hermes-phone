@@ -24,9 +24,17 @@ internal object BridgePrefs {
   }
 
   fun save(ctx: Context, urls: List<String>, token: String, pcName: String, certFingerprint: String = "") {
-    ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+    val p = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    // The token goes in Keystore-encrypted (Mate checklist §6 row 12) and the old plain `token` key is removed in the
+    // same commit. If the Keystore is unusable we store NOTHING rather than a plain token: load() then returns null.
+    try {
+      TokenVault.write(p, token)
+    } catch (e: Exception) {
+      Log.e(TAG, "bridge token not saved: Keystore unavailable (${e.javaClass.simpleName})")
+      return
+    }
+    p.edit()
       .putString("urls", urls.joinToString("\n"))
-      .putString("token", token)
       .putString("pcName", pcName)
       .putString("certFingerprint", certFingerprint)
       .apply()
@@ -34,7 +42,8 @@ internal object BridgePrefs {
 
   fun load(ctx: Context): Config? {
     val p = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-    val token = p.getString("token", null) ?: return null
+    // Decrypts; a token left in plain text by builds <= 0.9.3 is moved into the encrypted store here (pairing survives the update).
+    val token = TokenVault.read(p) ?: return null
     val urls = (p.getString("urls", "") ?: "").split("\n").map { it.trim() }.filter { it.isNotEmpty() }
     if (urls.isEmpty() || token.isBlank()) return null
     return Config(urls, token, p.getString("pcName", null) ?: "PC",
@@ -68,7 +77,9 @@ internal object BridgePrefs {
   }
 
   fun clear(ctx: Context) {
-    ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().clear().apply()
+    val p = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    TokenVault.clear(p)
+    p.edit().clear().apply()
   }
 
   /**
