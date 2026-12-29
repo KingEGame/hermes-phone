@@ -2440,6 +2440,21 @@ load(); setInterval(load, 1500);
         write = getattr(getattr(db, "_db", db), "update_session_cwd", None) or getattr(db, "update_session_cwd", None)
         return write if callable(write) else None
 
+    @staticmethod
+    def _resume_resolver(db: Any) -> Optional[Callable[..., Any]]:
+        """``session_id -> live session_id`` (follows compression continuations, as ``/resume`` does).
+
+        Hermes >= 1.0: the storage-interface handle's ``lineage.resolve_resume_target``. Earlier
+        Hermes (and the gateway session store facade): ``resolve_resume_session_id``. ``None`` when
+        the store offers neither, so binding falls back to the id the phone sent."""
+        if db is None:
+            return None
+        resolve = getattr(getattr(db, "lineage", None), "resolve_resume_target", None)
+        if callable(resolve):
+            return resolve
+        resolve = getattr(db, "resolve_resume_session_id", None)
+        return resolve if callable(resolve) else None
+
     async def _read_message(self, request: "web.Request") -> tuple[str, str, list[Any], Optional[bool]] | "web.Response":
         """JSON ``{text, clientMessageId, voice}`` or multipart (``text``, ``clientMessageId``,
         ``voice``, ``file`` parts). Files are cached exactly like Telegram/Teams attachments
@@ -2598,9 +2613,10 @@ load(); setInterval(load, 1500);
                 source = await asyncio.to_thread(runner._normalize_source_for_session_key, source)
             key = runner._session_key_for_source(source)
             db = getattr(runner, "_session_db", None)
-            if db is not None and hasattr(db, "resolve_resume_session_id"):
+            resolve = self._resume_resolver(db)
+            if resolve is not None:
                 try:  # follow compression continuations to the live transcript (as /resume does)
-                    target_sid = await self._maybe_await(db.resolve_resume_session_id(target_sid)) or target_sid
+                    target_sid = await self._maybe_await(resolve(target_sid)) or target_sid
                 except Exception:
                     pass
             entry = await store.get_or_create_session(source)

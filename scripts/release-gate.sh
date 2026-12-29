@@ -67,6 +67,8 @@ if [ "${GATE_CI:-0}" != "1" ] && [ -d "$HOME/.hermes/hermes-agent" ]; then
   # STT down -> stub, message still delivered. Needs aiohttp + `gateway`, so it runs on Hermes' interpreter
   # ($HERMES_PY or `hermes --print-runtime-command`, see scripts/run-on-hermes.sh). Copies state.db to a temp dir.
   STEPS+=("test:server-voice-adapter|bash scripts/run-on-hermes.sh server/phone_bridge/voice_adapter_test.py")
+  # Session-store compatibility (Hermes 1.0 storage interface vs SessionDB): cwd writer + resume resolver.
+  STEPS+=("test:server-session-store|bash scripts/run-on-hermes.sh server/phone_bridge/session_store_compat_test.py")
 fi
 
 echo "${D}release gate · $(git rev-parse --short HEAD 2>/dev/null || echo '?') · log: $LOG${N}"
