@@ -35,7 +35,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 try:
     from aiohttp import WSMsgType, web
@@ -2408,23 +2408,37 @@ load(); setInterval(load, 1500);
         if not path or not os.path.isdir(path):
             return
         runner = getattr(self, "gateway_runner", None)
-        db = getattr(runner, "_session_db", None)
-        if db is not None and hasattr(db, "update_session_cwd"):
-            try:
-                # ``gateway._session_db`` is the AsyncSessionDB facade: its method hands back a
-                # coroutine, which ``asyncio.to_thread`` would return un-awaited (no row ever
-                # written). Unwrap to the SessionDB that does the write; ``_maybe_await`` also
-                # covers a test fake that is async itself.
-                write = getattr(getattr(db, "_db", db), "update_session_cwd", None) or db.update_session_cwd
+        try:
+            write = self._cwd_writer(getattr(runner, "_session_db", None))
+            if write is not None:
+                # Blocking SQLite write: off the event loop. ``_maybe_await`` also covers a test
+                # fake whose writer is async itself.
                 await self._maybe_await(asyncio.to_thread(write, sid, path))
-            except Exception as e:  # never block a message on bookkeeping
-                logger.debug("[phone] project cwd write failed: %s", e)
+        except Exception as e:  # never block a message on bookkeeping
+            logger.debug("[phone] project cwd write failed: %s", e)
         try:
             from tools.terminal_tool import get_session_cwd, record_session_cwd
             if not get_session_cwd(sid):
                 record_session_cwd(sid, path)
         except Exception as e:
             logger.debug("[phone] project cwd pin skipped: %s", e)
+
+    @staticmethod
+    def _cwd_writer(db: Any) -> Optional[Callable[..., Any]]:
+        """The ``(session_id, cwd)`` writer of whatever session store the gateway hands out.
+
+        Hermes >= 1.0: ``runner._session_db`` is the storage-interface handle and the write is
+        ``handle.sessions.update_cwd`` (the same verb the TUI gateway uses for ``cd``). Earlier
+        Hermes: a ``SessionDB`` (or the ``AsyncSessionDB`` facade around it, whose method returns
+        an un-awaited coroutine under ``asyncio.to_thread`` — so unwrap to ``_db``) with
+        ``update_session_cwd``. ``None`` when the store offers neither."""
+        if db is None:
+            return None
+        write = getattr(getattr(db, "sessions", None), "update_cwd", None)
+        if callable(write):
+            return write
+        write = getattr(getattr(db, "_db", db), "update_session_cwd", None) or getattr(db, "update_session_cwd", None)
+        return write if callable(write) else None
 
     async def _read_message(self, request: "web.Request") -> tuple[str, str, list[Any], Optional[bool]] | "web.Response":
         """JSON ``{text, clientMessageId, voice}`` or multipart (``text``, ``clientMessageId``,
