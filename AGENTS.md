@@ -24,6 +24,7 @@
   depth for THIS chat), `ArtifactSheet` (one file a tool call named), `GitDiffSheet`, `ApprovalCard`,
   `LiveFeed`, `SlashPalette`, `ConversationOverlay`.
 - `apps/mobile/scripts/e2e-bridge.{sh,ts}` — live E2E using the app's own client code.
+- `server/phone_bridge/cli.py` — admin CLI (`list` / `revoke <id>` / `fingerprint`, plain `python3`; there is no `hermes phone` command). `DeviceStore` reloads devices.json on change, `revoked: true` is sticky, and the poll loop closes revoked devices' sockets.
 - `scripts/` — release gate, APK build/verify, version code.
 
 ## Protocol (v1)

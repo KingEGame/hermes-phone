@@ -100,4 +100,19 @@ npm run release:apk           # prebuild --clean → signed release APK → dist
 Server tests (gateway venv python): `server/phone_bridge/smoke_test.py` (REST/WS/pairing) and
 `server/phone_bridge/bind_test.py` (continuing a non-phone session through the real `SessionStore`).
 
+`server/phone_bridge/revoke_test.py` covers admin revoke (CLI + live `DeviceStore` + WebSocket close).
+
+### Paired devices: list and revoke (on the PC)
+
+Hermes has no plugin hook for a `hermes phone` subcommand, so use the CLI file directly (plain `python3`, stdlib only):
+
+```bash
+python3 ~/.hermes/plugins/phone_bridge/cli.py list                 # paired devices and their status
+python3 ~/.hermes/plugins/phone_bridge/cli.py revoke <device-id>
+python3 ~/.hermes/plugins/phone_bridge/cli.py fingerprint          # TLS fingerprint for pinning
+```
+
+A running bridge picks the revoke up from `devices.json` within about a second, no restart: the device's WebSocket is
+closed and its next request gets 401. The bridge never writes a stale copy back over a revoke.
+
 `docs/` describes the earlier Cursor Hub design and is kept for history only.

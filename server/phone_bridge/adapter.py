@@ -202,22 +202,81 @@ class DeviceStore:
         self._devices: dict[str, dict[str, Any]] = {}
         self._pending: dict[str, dict[str, Any]] = {}      # pairId -> {code, expires}
         self._attempts: dict[str, list[float]] = {}
+        self._lock = threading.RLock()                      # authenticate runs in worker threads
+        self._sig: Optional[tuple[int, int, int]] = None    # (mtime_ns, size, inode) of the file we last merged
         self._load()
 
-    def _load(self) -> None:
+    def _file_sig(self) -> Optional[tuple[int, int, int]]:
         try:
-            self._devices = json.loads(self.path.read_text("utf-8")).get("devices", {})
-        except (OSError, ValueError):
-            self._devices = {}
+            st = self.path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+    def _read_disk(self) -> Optional[dict[str, dict[str, Any]]]:
+        try:
+            devs = json.loads(self.path.read_text("utf-8")).get("devices", {})
+        except (OSError, ValueError, AttributeError):
+            return None
+        return devs if isinstance(devs, dict) else None
+
+    def _load(self) -> None:
+        with self._lock:
+            sig = self._file_sig()
+            self._devices = self._read_disk() or {}
+            self._sig = sig
+
+    def _refresh(self) -> None:
+        """Pick up out-of-process edits (``cli.py revoke``) when devices.json changed on disk.
+
+        Merge rule: ``revoked: true`` is sticky from either side, so a stale in-memory ``false`` can never
+        un-revoke a device. Everything else on disk wins, except ``lastSeen`` (memory is fresher). Devices
+        that exist only in memory are kept (a pairing not flushed yet). An unreadable or half-written file
+        is ignored and retried on the next call.
+        """
+        with self._lock:
+            sig = self._file_sig()
+            if sig is None or sig == self._sig:
+                return
+            disk = self._read_disk()
+            if disk is None:
+                return
+            merged: dict[str, dict[str, Any]] = {}
+            for did, d in disk.items():
+                if not isinstance(d, dict):
+                    continue
+                mem = self._devices.get(did)
+                if mem:
+                    if mem.get("revoked"):
+                        d["revoked"] = True
+                    if mem.get("lastSeen"):
+                        d["lastSeen"] = mem["lastSeen"]
+                merged[did] = d
+            for did, d in self._devices.items():
+                merged.setdefault(did, d)
+            self._devices = merged
+            self._sig = sig
+
+    def revoked_ids(self) -> set[str]:
+        """Ids revoked right now (after picking up on-disk changes)."""
+        with self._lock:
+            self._refresh()
+            return {did for did, d in self._devices.items() if d.get("revoked")}
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"devices": self._devices}, indent=2), "utf-8")
-        os.chmod(tmp, 0o600)
-        tmp.replace(self.path)
+        with self._lock:
+            self._refresh()                                 # never overwrite a newer revoke on disk
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"devices": self._devices}, indent=2))
+            os.chmod(tmp, 0o600)
+            tmp.replace(self.path)
+            self._sig = self._file_sig()
 
     def count(self) -> int:
+        self._refresh()
         return sum(1 for d in self._devices.values() if not d.get("revoked"))
 
     def start_pair(self, ttl: int = PAIR_TTL_S) -> dict[str, Any]:
@@ -265,9 +324,11 @@ class DeviceStore:
         if not token:
             return None
         h = _hash(token)
-        for device_id, d in self._devices.items():
-            if not d.get("revoked") and hmac.compare_digest(d["tokenHash"], h):
-                return device_id
+        with self._lock:
+            self._refresh()
+            for device_id, d in self._devices.items():
+                if not d.get("revoked") and hmac.compare_digest(d["tokenHash"], h):
+                    return device_id
         return None
 
     def device_name(self, device_id: str) -> str:
@@ -281,6 +342,11 @@ class DeviceStore:
         """
         if not token:
             return None, None
+        with self._lock:
+            self._refresh()
+            return self._rotate_locked(token)
+
+    def _rotate_locked(self, token: str) -> tuple[Optional[str], Optional[dict[str, Any]]]:
         h = _hash(token)
         now = time.time()
         rotated = None
@@ -310,6 +376,7 @@ class DeviceStore:
         return None, None
 
     def list_devices(self) -> list[dict[str, Any]]:
+        self._refresh()
         return [
             {"deviceId": did, "name": d.get("name", ""), "platform": d.get("platform", ""),
              "appVersion": d.get("appVersion", ""), "createdAt": d.get("createdAt"),
@@ -319,6 +386,7 @@ class DeviceStore:
         ]
 
     def get_device(self, device_id: str) -> Optional[dict[str, Any]]:
+        self._refresh()
         d = self._devices.get(device_id)
         if not d:
             return None
@@ -328,11 +396,13 @@ class DeviceStore:
                 "revoked": d.get("revoked", False)}
 
     def revoke(self, device_id: str) -> bool:
-        if device_id in self._devices:
-            self._devices[device_id]["revoked"] = True
-            self._save()
-            return True
-        return False
+        with self._lock:
+            self._refresh()
+            if device_id in self._devices:
+                self._devices[device_id]["revoked"] = True
+                self._save()
+                return True
+            return False
 
 
 # ── state.db access (read-only, per call: WAL makes this cheap and safe) ────
@@ -1067,6 +1137,7 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
                 # T15: check presence.json for changes
                 await self._poll_presence()
                 await self._poll_theme()
+                await self._close_revoked_clients()
 
                 if not self._clients:
                     # Nobody listening: keep the cursor current so a later hello replays via ``since``.
@@ -1083,6 +1154,20 @@ class PhoneBridgeAdapter(BasePlatformAdapter):
             except Exception as e:
                 logger.warning("[phone] poll failed: %s", e)
                 await asyncio.sleep(2)
+
+    async def _close_revoked_clients(self) -> None:
+        """Close the sockets of devices revoked out of band (``cli.py revoke`` edits devices.json)."""
+        if not self._clients:
+            return
+        revoked = await asyncio.to_thread(self._devices.revoked_ids)
+        if not revoked:
+            return
+        for c in [c for c in self._clients if c.device_id in revoked]:
+            self._clients.discard(c)
+            try:
+                await c.ws.close(code=4001, message=b"revoked")
+            except Exception:
+                pass
 
     async def _emit_status_changes(self, touched: set[str]) -> None:
         working = await asyncio.to_thread(self._state.active_leases)
@@ -2704,7 +2789,9 @@ load(); setInterval(load, 1500);
                                                 "message": "pair this device first"})
                             await ws.close(4001, "unauthorized")
                             return ws
-                        client.device_id = device_id
+                        # Rotation retires the old id (revoked) and issues a new one: follow it, or the
+                        # revoked-device sweep would close this very socket.
+                        client.device_id = (rotated or {}).get("deviceId") or device_id
                         authenticated = True
                     client.sessions = {s for s in (frame.get("sessions") or []) if isinstance(s, str)}
                     advertised = frame.get("phoneTools")
