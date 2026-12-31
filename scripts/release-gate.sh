@@ -75,6 +75,9 @@ if [ "${GATE_CI:-0}" != "1" ] && [ -d "$HOME/.hermes/hermes-agent" ]; then
   STEPS+=("test:server-voice-adapter|bash scripts/run-on-hermes.sh server/phone_bridge/voice_adapter_test.py")
   # Session-store compatibility (Hermes 1.0 storage interface vs SessionDB): cwd writer + resume resolver.
   STEPS+=("test:server-session-store|bash scripts/run-on-hermes.sh server/phone_bridge/session_store_compat_test.py")
+  # Admin revoke: cli.py against a temp devices.json, a live DeviceStore that picks the change up, and the REAL adapter
+  # closing the revoked phone's WebSocket and answering 401 (temp HERMES_HOME; never the operator's devices.json).
+  STEPS+=("test:server-revoke|bash scripts/run-on-hermes.sh server/phone_bridge/revoke_test.py")
 fi
 
 echo "${D}release gate · $(git rev-parse --short HEAD 2>/dev/null || echo '?') · log: $LOG${N}"
